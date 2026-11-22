@@ -72,7 +72,7 @@ rootless podman needs:
 sudo pacman -S podman crun
 sudo ./setup.sh
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
-  podman pull docker.io/stilldeadcode/radiance@sha256:d3d6c796083b0d00f2b462554aa002f853248506d55658d60d685017abb9b42d)
+  podman pull docker.io/stilldeadcode/radiance@sha256:167466f5556fdb3a4e0efbb42820fae10cfd9b3a98c786f46a51263bfd6fe53f)
 sudo ./setup.sh download qwen3.8-flash-next qwen3.8-radiance gemma4-heretic   # 114 + 29 + 20 GiB
 sudo systemctl restart localllm
 ```
@@ -111,7 +111,7 @@ done
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
   podman run --rm --log-driver k8s-file \
     -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
-    docker.io/stilldeadcode/radiance@sha256:d3d6c796083b0d00f2b462554aa002f853248506d55658d60d685017abb9b42d \
+    docker.io/stilldeadcode/radiance@sha256:167466f5556fdb3a4e0efbb42820fae10cfd9b3a98c786f46a51263bfd6fe53f \
     /src/bottlecapai/ThinkingCap-Qwen3.8-27B --draft-model /src/z-lab/Qwen3.8-27B-DFlash2 \
     --recipe /opt/radiance/share/radiance/recipes/q38-27b-iq8r-rtn.recipe \
     --set quantization_config.quant_method=w8a8 --set quantization_config.fmt=fwht128 \
@@ -135,7 +135,7 @@ sudo -u localllm bash -c 'source /opt/localllm/env && HF_TOKEN=$HF_TOKEN HF_XET_
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
   podman run --rm --log-driver k8s-file \
     -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
-    docker.io/stilldeadcode/radiance@sha256:d3d6c796083b0d00f2b462554aa002f853248506d55658d60d685017abb9b42d \
+    docker.io/stilldeadcode/radiance@sha256:167466f5556fdb3a4e0efbb42820fae10cfd9b3a98c786f46a51263bfd6fe53f \
     /src/Nanbeige4.3-33B \
     --recipe /opt/radiance/share/radiance/recipes/minicpm5-2b-iq8r.recipe \
     -o /models/nanbeige4.3-33b-iq8r.rad)
@@ -144,7 +144,7 @@ sudo -u localllm bash -c 'source /opt/localllm/env && HF_TOKEN=$HF_TOKEN HF_XET_
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
   podman run --rm --log-driver k8s-file \
     -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
-    docker.io/stilldeadcode/radiance@sha256:d3d6c796083b0d00f2b462554aa002f853248506d55658d60d685017abb9b42d \
+    docker.io/stilldeadcode/radiance@sha256:167466f5556fdb3a4e0efbb42820fae10cfd9b3a98c786f46a51263bfd6fe53f \
     /src/Nanbeige4.3-33B \
     --quant 'output.weight=rtn:codes=i8,group=128,scale=bf16,clamp=sym,rule=search' \
     --quant 'blk.*.weight=rtn:codes=u4,zero=u8,group=128,scale=f16,transform=fwht128,rule=search' \
