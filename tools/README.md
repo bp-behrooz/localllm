@@ -83,6 +83,9 @@ pi-box and opencode-box record context limits too; ocr-box writes a `localllm`
 provider that `ocr` prefers over any environment, reviewing with
 `OCR_BOX_MODEL` (default: the first model the server reports).
 
+Both boxes also pass through cloud keys. `DEEPSEEK_API_KEY` reaches pi's and
+OpenCode's built-in DeepSeek providers.
+
 ## Docker and ssh
 
 `--docker` lets the agent use the host's Docker (podman's API on Linux, so no

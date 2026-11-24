@@ -49,6 +49,7 @@
 #                       lists its preloaded presets first), overwriting a model
 #                       saved in the box with Ctrl+S.
 #   OPENCODE_API_KEY    Go/Zen key; use the proxy rule's fake_env to mask it
+#   DEEPSEEK_API_KEY    DeepSeek key, for pi's built-in DeepSeek provider
 #   PI_BOX_SEARCH       1: enable Tavily web search / fetch tools (same as --search)
 #   TAVILY_API_KEY      passed through when search is enabled (@tavily/pi-extension)
 #   PI_BOX_HIDE         comma-separated provider ids to hide from /model
@@ -307,6 +308,7 @@ fi
 box_run "${BOX_RUN_ARGS[@]}" \
   --env LOCAL_LLM_API_KEY \
   --env OPENCODE_API_KEY \
+  --env DEEPSEEK_API_KEY \
   ${BOX_SEARCH_ENV[@]+"${BOX_SEARCH_ENV[@]}"} \
   --env PI_OFFLINE=1 \
   --env PI_ANTHROPIC_OAUTH_CLAUDE_CODE_VERSION \

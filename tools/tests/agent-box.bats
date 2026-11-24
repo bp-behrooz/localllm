@@ -815,6 +815,7 @@ print("\n".join(s["packages"]))'
   pi_run --shell -c true
   [[ $status -eq 0 ]]
   run_has --env PI_OFFLINE=1
+  run_has --env DEEPSEEK_API_KEY
   [[ $(pi_packages) == "/opt/pi-packages/node_modules/@dietrichgebert/ponytail
 /opt/pi-packages/node_modules/pi-hide-providers" ]]
   TAVILY_API_KEY=tv pi_run --search --shell -c true

@@ -54,6 +54,7 @@
 #                       model>, i.e. the server's preloaded one); switching models in
 #                       opencode sticks until the next sync
 #   OPENCODE_API_KEY    OpenCode Go key; use the proxy rule's fake_env to mask it
+#   DEEPSEEK_API_KEY    DeepSeek key; OpenCode's built-in DeepSeek provider uses it
 #   OC_BOX_SEARCH       1 to enable web search (same as --search)
 #   TAVILY_API_KEY      passed through when search is enabled; OpenCode 2.0
 #                       reads it as the provider for its built-in websearch tool
@@ -326,6 +327,7 @@ oc_db="${oc_db%-}.db"
 box_run "${BOX_RUN_ARGS[@]}" \
   --env LOCAL_LLM_API_KEY \
   --env OPENCODE_API_KEY \
+  --env DEEPSEEK_API_KEY \
   --env "OPENCODE_DB=$oc_db" \
   --env OPENCODE_DISABLE_MODELS_FETCH=1 \
   --env OPENCODE_DISABLE_AUTOUPDATE=1 \
