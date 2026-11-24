@@ -84,7 +84,10 @@ provider that `ocr` prefers over any environment, reviewing with
 `OCR_BOX_MODEL` (default: the first model the server reports).
 
 Both boxes also pass through cloud keys. `DEEPSEEK_API_KEY` reaches pi's and
-OpenCode's built-in DeepSeek providers.
+OpenCode's built-in DeepSeek providers; `QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY`
+reaches pi's built-in Qwen Token Plan provider and the `qwencloud` provider
+opencode-box seeds for the Qwen Token Plan endpoint (no models.dev entry),
+listing the chat models the endpoint serves.
 
 ## Docker and ssh
 

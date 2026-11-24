@@ -55,6 +55,11 @@
 #                       opencode sticks until the next sync
 #   OPENCODE_API_KEY    OpenCode Go key; use the proxy rule's fake_env to mask it
 #   DEEPSEEK_API_KEY    DeepSeek key; OpenCode's built-in DeepSeek provider uses it
+#   QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY  Qwen Token Plan Individual key; the box
+#                       seeds a "qwencloud" OpenAI-compatible provider and lists
+#                       its models
+#   QWENCLOUD_BASE_URL  qwencloud endpoint override (default: the international
+#                       token-plan.maas.qwencloudapi.com one)
 #   OC_BOX_SEARCH       1 to enable web search (same as --search)
 #   TAVILY_API_KEY      passed through when search is enabled; OpenCode 2.0
 #                       reads it as the provider for its built-in websearch tool
@@ -212,7 +217,7 @@ ensure_settings() {
   mkdir -p "$(dirname "$(config_path)")"
   OC_CONFIG="$(config_path)" OC_BOX_HIDE="${OC_BOX_HIDE-opencode}" OC_PONYTAIL="$OC_PONYTAIL" \
     OC_BOX_SEARCH="$(box_knob SEARCH)" python3 - <<'PYEOF'
-import json, os
+import json, os, sys, urllib.request
 from pathlib import Path
 
 cpath = Path(os.environ["OC_CONFIG"])
@@ -228,6 +233,32 @@ if "plugin" in cfg:
 opts = ((cfg.get("provider") or {}).get("localllm") or {}).get("options")
 if opts is not None:
     opts["apiKey"] = "{env:LOCAL_LLM_API_KEY}"
+
+# Qwen Token Plan has no models.dev entry, and a custom provider gets no models
+# without one. List what the endpoint serves; keep hand-added fields and models.
+qwen = cfg.setdefault("provider", {}).setdefault("qwencloud", {})
+qwen.setdefault("npm", "@ai-sdk/openai-compatible")
+qwen.setdefault("name", "qwencloud")
+qbase = os.environ.get("QWENCLOUD_BASE_URL",
+                       "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1").rstrip("/")
+qopts = qwen.setdefault("options", {})
+qopts["baseURL"] = qbase
+qopts["apiKey"] = "{env:QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY}"
+qkey = os.environ.get("QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY")
+if qkey:
+    try:
+        req = urllib.request.Request(f"{qbase}/models",
+                                     headers={"Authorization": f"Bearer {qkey}"})
+        listing = json.load(urllib.request.urlopen(req, timeout=5))["data"]
+    except Exception as e:
+        print(f"warning: could not list qwencloud models: {e}", file=sys.stderr)
+    else:
+        mods = qwen.setdefault("models", {})
+        nonchat = ("image", "audio", "video", "tts", "asr", "realtime", "wan")
+        for item in listing:
+            mid = item.get("id", "")
+            if mid and not any(x in mid.lower() for x in nonchat):
+                mods.setdefault(mid, {})
 
 cfg["permission"] = "allow"
 hide = [p.strip() for p in os.environ["OC_BOX_HIDE"].split(",") if p.strip()]
@@ -328,6 +359,7 @@ box_run "${BOX_RUN_ARGS[@]}" \
   --env LOCAL_LLM_API_KEY \
   --env OPENCODE_API_KEY \
   --env DEEPSEEK_API_KEY \
+  --env QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY \
   --env "OPENCODE_DB=$oc_db" \
   --env OPENCODE_DISABLE_MODELS_FETCH=1 \
   --env OPENCODE_DISABLE_AUTOUPDATE=1 \

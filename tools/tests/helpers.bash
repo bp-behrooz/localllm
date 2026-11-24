@@ -15,7 +15,7 @@ setup() {
   unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
   local v
   for v in $(compgen -v | grep '_BOX_'); do unset "$v"; done
-  unset SSH_AUTH_SOCK GH_TOKEN
+  unset SSH_AUTH_SOCK GH_TOKEN QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY QWENCLOUD_BASE_URL
   cd "$BATS_TEST_TMPDIR" || return
 }
 

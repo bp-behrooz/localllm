@@ -50,6 +50,8 @@
 #                       saved in the box with Ctrl+S.
 #   OPENCODE_API_KEY    Go/Zen key; use the proxy rule's fake_env to mask it
 #   DEEPSEEK_API_KEY    DeepSeek key, for pi's built-in DeepSeek provider
+#   QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY  Qwen Token Plan Individual key, for pi's
+#                       built-in Qwen Token Plan Individual provider
 #   PI_BOX_SEARCH       1: enable Tavily web search / fetch tools (same as --search)
 #   TAVILY_API_KEY      passed through when search is enabled (@tavily/pi-extension)
 #   PI_BOX_HIDE         comma-separated provider ids to hide from /model
@@ -216,9 +218,31 @@ if mpath.is_file():
         print(f"warning: {mpath} is not valid JSON ({e}); not migrating its api key",
               file=sys.stderr)
 if isinstance(cfg, dict):
+    before = json.dumps(cfg, sort_keys=True)
     prov = (cfg.get("providers") or {}).get("local")
     if prov is not None and prov.get("apiKey") != "$LOCAL_LLM_API_KEY":
         prov["apiKey"] = "$LOCAL_LLM_API_KEY"
+
+    # shortcut: pi's bundled qwen-token-plan catalog has qwen4-max-preview but
+    # not qwen4-max; drop this once the bundled catalog lists it.
+    qwen = {
+        "id": "qwen4-max", "name": "Qwen4 Max", "reasoning": True,
+        "input": ["text", "image"],
+        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        "contextWindow": 1000000, "maxTokens": 393216,
+        "compat": {"supportsStrictMode": True, "thinkingFormat": "qwen",
+                   "supportsStore": False, "supportsReasoningEffort": True},
+        "thinkingLevelMap": {"off": None, "minimal": None, "low": "low",
+                             "medium": "medium", "high": None,
+                             "xhigh": "xhigh", "max": None},
+    }
+    for name in ("qwen-token-plan", "qwen-token-plan-individual"):
+        p = cfg.setdefault("providers", {}).setdefault(name, {})
+        models = p.setdefault("models", [])
+        if not any(isinstance(m, dict) and m.get("id") == "qwen4-max" for m in models):
+            models.append(dict(qwen))
+
+    if json.dumps(cfg, sort_keys=True) != before:
         mpath.write_text(json.dumps(cfg, indent=2) + "\n")
 
 spath = home / "settings.json"
@@ -309,6 +333,7 @@ box_run "${BOX_RUN_ARGS[@]}" \
   --env LOCAL_LLM_API_KEY \
   --env OPENCODE_API_KEY \
   --env DEEPSEEK_API_KEY \
+  --env QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY \
   ${BOX_SEARCH_ENV[@]+"${BOX_SEARCH_ENV[@]}"} \
   --env PI_OFFLINE=1 \
   --env PI_ANTHROPIC_OAUTH_CLAUDE_CODE_VERSION \

@@ -816,6 +816,13 @@ print("\n".join(s["packages"]))'
   [[ $status -eq 0 ]]
   run_has --env PI_OFFLINE=1
   run_has --env DEEPSEEK_API_KEY
+  run_has --env QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY
+  python3 - "$PI_BOX_HOME/.pi/agent/models.json" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+for name in ("qwen-token-plan", "qwen-token-plan-individual"):
+    assert "qwen4-max" in [m["id"] for m in cfg["providers"][name]["models"]], name
+PY
   [[ $(pi_packages) == "/opt/pi-packages/node_modules/@dietrichgebert/ponytail
 /opt/pi-packages/node_modules/pi-hide-providers" ]]
   TAVILY_API_KEY=tv pi_run --search --shell -c true
@@ -959,6 +966,26 @@ oc_websearch() {
   python3 -c 'import json,os
 print(json.dumps(json.load(open(os.path.join(os.environ["OC_BOX_HOME"],
   ".config/opencode/opencode.json"))).get("websearch")))'
+}
+
+@test "opencode config: seeds the qwencloud provider and its chat models" {
+  llm_serve qwen3-coder
+  mkdir -p "$BATS_TEST_TMPDIR/qwen"
+  printf '%s' '{"data":[{"id":"qwen4-max"},{"id":"qwen3.8-max"},{"id":"qwen-image-3.0-pro"}]}' \
+    >"$BATS_TEST_TMPDIR/qwen/models"
+  QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY=test QWENCLOUD_BASE_URL="file://$BATS_TEST_TMPDIR/qwen" \
+    oc_run --shell -c true
+  [[ $status -eq 0 ]]
+  python3 - "$OC_BOX_HOME/.config/opencode/opencode.json" "$BATS_TEST_TMPDIR" <<'PY'
+import json, sys
+p = json.load(open(sys.argv[1]))["provider"]["qwencloud"]
+assert p["options"]["baseURL"] == "file://" + sys.argv[2] + "/qwen", p
+assert p["options"]["apiKey"] == "{env:QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY}", p
+assert {"qwen4-max", "qwen3.8-max"} <= set(p["models"]), p["models"]
+assert "qwen-image-3.0-pro" not in p["models"], p["models"]
+PY
+  run_has --env DEEPSEEK_API_KEY
+  run_has --env QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY
 }
 
 @test "opencode search: --search names the provider, so 2.0 never asks" {
