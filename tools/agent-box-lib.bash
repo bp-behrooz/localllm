@@ -433,7 +433,7 @@ _box_dockerfile_ca() {
   cert="$(_box_ca_cert)"
   [[ -f $cert ]] || return 0
   printf '%s\n' \
-    "RUN printf '%s' '$(base64 <"$cert" | tr -d '\n')' | base64 -d >/usr/local/share/ca-certificates/box-proxy.crt \\" \
+    "RUN printf '%s' '$(gzip -9nc <"$cert" | base64 | tr -d '\n')' | base64 -d | gzip -d >/usr/local/share/ca-certificates/box-proxy.crt \\" \
     " && update-ca-certificates" \
     "# requests and httpx carry certifi's own bundle, and Node its own roots;" \
     "# both honour these, and so does nothing that already reads the system store." \
@@ -542,7 +542,7 @@ _box_bind0_stamp() { cksum <"$BOX_LIB_DIR/box-bind0.c" | cut -d' ' -f1; }
 _box_dockerfile_bind0() {
   printf '%s\n' \
     "# krun: TCP listeners on port 0 are unreachable (libkrun #818); see box-bind0.c" \
-    "RUN printf '%s' '$(base64 <"$BOX_LIB_DIR/box-bind0.c" | tr -d '\n')' | base64 -d >/tmp/box-bind0.c \\" \
+    "RUN printf '%s' '$(gzip -9nc <"$BOX_LIB_DIR/box-bind0.c" | base64 | tr -d '\n')' | base64 -d | gzip -d >/tmp/box-bind0.c \\" \
     " && cc -shared -fPIC -O2 -o $BOX_BIND0_SO /tmp/box-bind0.c -ldl \\" \
     " && rm /tmp/box-bind0.c" \
     "LABEL agent-box.bind0=$(_box_bind0_stamp)"
@@ -611,7 +611,7 @@ box_build_image() {
   # Cleaned up by hand rather than with a RETURN trap: bash leaves such a trap
   # registered after the function returns, and it would fire again — with $ctx
   # long gone — when box_ensure_image returns.
-  local ctx note="${1-}" rc=0 nocache=() tail
+  local ctx note="${1-}" rc=0 nocache=() tail size
   # --rebuild: skip the layer cache, else `npm install ...@latest` is reused stale
   [[ ${2-0} -eq 1 ]] && nocache=(--no-cache)
   # box-entry goes in front of the agent. Only the exec form can be rewritten,
@@ -630,6 +630,18 @@ box_build_image() {
     _box_dockerfile_custom
     _box_dockerfile_seed
   } >"$ctx/Dockerfile"
+
+  # Apple's container caps the Dockerfile at 16384 bytes (apple/container#735)
+  # and a few bytes over makes the builder drop the stream without saying why,
+  # so say it here. The gzip'd blobs above leave room for ~2.5k of additions.
+  size=$(wc -c <"$ctx/Dockerfile")
+  if [[ ${BOX_CTR[0]} == container && $size -gt 16384 ]]; then
+    echo "error: the generated Dockerfile is $size bytes; Apple's container" \
+      "caps it at 16384. Shrink the additions in ~/.box.default.dockerfile or" \
+      "~/.box.<profile>.dockerfile." >&2
+    rm -rf "$ctx"
+    return 1
+  fi
 
   echo "==> building image $BOX_IMAGE${note:+ ($note)}" >&2
   "${BOX_CTR[@]}" build ${nocache[@]+"${nocache[@]}"} --tag "$BOX_IMAGE" "$ctx" || rc=$?
