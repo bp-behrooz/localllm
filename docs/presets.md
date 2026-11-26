@@ -50,6 +50,18 @@ RDNA4 kernels and speculative decoding:
   `nanbeige4.3` is IQ8R (~34 GiB, ~33 tok/s decode on 2 GPUs), and
   `nanbeige4.3-int4` is 4-bit (~20 GiB, ~53 tok/s decode on 2 GPUs at 262K
   context; also fits 1 GPU at `MAXLEN=131072`, ~30 tok/s, if changed to `1|`).
+- `inkling-2-mini`: Thinking Machines' Inkling 2 Mini (a 24-layer loop run
+  three passes, 128 sigmoid-routed experts top-8) in IQR-V4 with incoai's
+  DFlash2 drafter and the bf16 vision tower (`inkling-2-mini-iq4r-v4.rad`,
+  14.43 GiB; KL 0.00663, 97.60% top-1 against the release). One card, text and
+  images, up to 8 sequences on the `i8` KV pool. The model card says up to
+  1M context, but one 1M sequence's `i8` KV alone is ~16 GiB (8 full-attention
+  applications × 8 KV heads × 128 × 2), which with the weights fills a 32 GB
+  card; 256K like the rest leaves room for several. The serve-time
+  `--max-model-len` is the bound the engine declares at (the container's
+  `--max-ctx 200000` only sized the conversion's declare), so raising it later
+  is just a preset edit. Served with `--draft-window adaptive --num-speculative-tokens 7`,
+  as upstream recommends. Needs Radiance 2.3.0, which added the model.
 - `flint`: Recursive Flint (39.8B total / ~2.5B active: 2 dense layers + 47
   sigmoid-routed MoE layers with 256 experts top-6, sink attention, 35 sliding
   layers at window 513 and 14 full NoPE layers) in IQ8R (`flint-iq8r.rad`,

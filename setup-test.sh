@@ -24,6 +24,8 @@ is_radiance nanbeige4.3 || fail "nanbeige4.3 radiance preset not detected"
 [[ $RAD == nanbeige4.3-33b-iq8r.rad && $RAD_REPO == - ]] || fail "wrong nanbeige4.3 RAD/RAD_REPO: $RAD / $RAD_REPO"
 is_radiance nanbeige4.3-int4 || fail "nanbeige4.3-int4 radiance preset not detected"
 [[ $RAD == nanbeige4.3-33b-int4.rad && $RAD_REPO == - ]] || fail "wrong nanbeige4.3-int4 RAD/RAD_REPO: $RAD / $RAD_REPO"
+is_radiance inkling-2-mini || fail "inkling-2-mini radiance preset not detected"
+[[ $RAD == inkling-2-mini-iq4r-v4.rad && $RAD_REPO == StillDeadcode/inkling-2-mini-iq4r-v4 ]] || fail "wrong inkling RAD/RAD_REPO: $RAD / $RAD_REPO"
 is_radiance flint || fail "flint radiance preset not detected"
 [[ $RAD == flint-iq8r.rad && $RAD_REPO == StillDeadcode/flint-iq8r ]] || fail "wrong flint RAD/RAD_REPO: $RAD / $RAD_REPO"
 

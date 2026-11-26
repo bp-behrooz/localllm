@@ -40,6 +40,13 @@ declare -A PRESET=(
   # The other one-card option: a 35B-A3B MoE whose 4-bit experts fit with room
   # for 262K. The card's coding settings; thinking stays on by default.
   [ornith-1.5]="1|cmd|RAD_REPO=keptn/ornith-1.5-35b-a3b-w4a8 MAXLEN=262144 /opt/localllm/serve-radiance.sh ornith-1.5-35b-a3b-w4a8.rad --max-num-seqs 8 --kv-cache-dtype i8 --num-speculative-tokens 3 --max-num-batched-tokens 2048 --temp 0.6 --top-p 0.95 --top-k 20 --presence-penalty 0"
+  # Thinking Machines' Inkling 2 Mini: IQR-V4 experts, int8 trunk, DFlash2
+  # drafter, vision tower (14.4 GiB), one card. The card says up to 1M ctx,
+  # but a 1M sequence's i8 KV alone is ~16 GiB (8 full-attn applications),
+  # so 262144 like the rest; --max-model-len is the bound declare uses (the
+  # container's --max-ctx 200000 only sized the convert), so this is free.
+  # Upstream says serve it with the adaptive draft window at 7 spec tokens.
+  [inkling-2-mini]="1|cmd|MAXLEN=262144 /opt/localllm/serve-radiance.sh inkling-2-mini-iq4r-v4.rad --max-num-seqs 8 --kv-cache-dtype i8 --num-speculative-tokens 7 --draft-window adaptive"
   # Flint keeps the pinned engine's sequence/batch defaults; remeasure on pin bumps.
   [flint]="2|cmd|MAXLEN=262144 /opt/localllm/serve-radiance.sh flint-iq8r.rad --kv-cache-dtype i8"
 )
