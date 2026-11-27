@@ -1683,6 +1683,13 @@ PY
   ! grep -q local-real "$config"
   run env -u LOCAL_LLM_API_KEY bash "$TOOLS/ocr-box" --no-proxy --shell -c true
   [[ $status -ne 0 && $output == *"LOCAL_LLM_API_KEY is unset and no active fake_env"* ]]
+  # a home older than the scrub: with no key to manage it with, its literal key
+  # has to go, not be launched with
+  python3 -c 'import json,sys;p=sys.argv[1];c=json.load(open(p));
+c["custom_providers"]["localllm"]["api_key"]="legacy-local-key";json.dump(c,open(p,"w"))' "$config"
+  run env -u LOCAL_LLM_API_KEY bash "$TOOLS/ocr-box" --no-proxy --shell -c true
+  [[ $status -eq 0 ]] || { echo "$output"; false; }
+  ! grep -q legacy-local-key "$config"
 }
 
 @test "proxy: quoted tilde config paths expand on the host" {

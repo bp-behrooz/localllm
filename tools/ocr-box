@@ -202,8 +202,14 @@ ref = os.environ["OCR_KEY_REF"]
 key = ref.partition("=")[2] if "=" in ref else os.environ.get("LOCAL_LLM_API_KEY")
 if prov is not None and prov.get("api_key") == "box-proxy-placeholder" and not key:
     sys.exit("error: LOCAL_LLM_API_KEY is unset and no active fake_env declaration masks it")
-if prov is not None and key and prov.get("api_key") != key:
-    prov["api_key"] = key
+if prov is not None and key:
+    if prov.get("api_key") != key:
+        prov["api_key"] = key
+        path.write_text(json.dumps(cfg, indent=2) + "\n")
+elif prov is not None and prov.get("api_key"):
+    # Nothing left to manage the key with, so leave no literal one behind for
+    # the box to read: the line above already refused a stale placeholder.
+    prov.pop("api_key")
     path.write_text(json.dumps(cfg, indent=2) + "\n")
 PYEOF
 }
