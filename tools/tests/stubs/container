@@ -13,7 +13,8 @@ image)
   ;;
 network)
   # create --internal NAME / delete NAME: the call itself is in $FAKE_DIR/calls,
-  # which is what the tests read
+  # which is what the tests read. inspect prints $FAKE_NETWORK_JSON, if set.
+  [[ $2 != inspect || -z ${FAKE_NETWORK_JSON-} ]] || printf '%s\n' "$FAKE_NETWORK_JSON"
   ;;
 inspect)
   # the networks the proxy container is on. The stub listens on the address it

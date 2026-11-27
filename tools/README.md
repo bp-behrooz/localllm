@@ -156,7 +156,7 @@ pi-box --host-port=5432 --host-port=6379
 The agent connects to `127.0.0.1:5432` as if Postgres ran in the box, and
 nothing else on the host's loopback is reachable. Under podman, pasta forwards
 each listed port; on a Mac, socat does, on a free port of the VM network's
-gateway (`192.168.64.1`, or `<BOX>_HOST_GATEWAY`) that accepts only this
+gateway (read from `container network inspect default`, or `<BOX>_HOST_GATEWAY`) that accepts only this
 box's IP, which needs `brew install socat` and a current image (the box says
 when it needs `--build-only`). There the forwards start a moment after the box
 does, and a forwarded port whose service is down accepts a connection and then
@@ -295,7 +295,7 @@ does not (it writes to `/usr`).
 | `*_BOX_RUNTIME` | Linux: podman runtime (default `krun`, `crun` on WSL2; `crun` for no VM) |
 | `*_BOX_PROJECT` | name the project for persisted service data (default: git worktree or `$PWD`) |
 | `*_BOX_DOCKER_SOCK` | Docker socket (default: colima etc. on a Mac, your podman socket on Linux) |
-| `*_BOX_HOST_GATEWAY` | Mac: the VM network's gateway the forwards listen on (default `192.168.64.1`) |
+| `*_BOX_HOST_GATEWAY` | Mac: the VM network's gateway the forwards listen on (default: the `default` network's gateway, else `192.168.64.1`) |
 
 Each script's header lists its own extras (models, approval prompts, ...).
 pi-box, opencode-box and ocr-box also read `LOCAL_LLM_URL` and

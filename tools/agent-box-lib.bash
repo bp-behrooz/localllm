@@ -354,6 +354,9 @@ box_require_runtime() {
   # Before the build, not after: a box that won't start shouldn't wait for one.
   # --build-only starts no box, so it has nothing to ask.
   [[ ${BUILD_ONLY:-0} -eq 1 ]] || _box_old_alias_down
+  # After that: taking the alias down restarts the container system, which
+  # can move the default network.
+  _box_resolve_gateway
 }
 
 # ----------------------------------------------------------------- image -----
@@ -834,7 +837,39 @@ _box_volume_names() {
 BOX_PASTA_FWD=() # podman: host loopback ports to forward
 BOX_MAC_FWD=()   # Mac: "<gateway port> <socat address>", one per forward
 
-_box_gateway() { box_knob HOST_GATEWAY 192.168.64.1; }
+_box_gateway() { box_knob HOST_GATEWAY "${BOX_DEFAULT_GATEWAY:-192.168.64.1}"; }
+
+# Mac: set BOX_DEFAULT_GATEWAY to the Mac's address on the default network,
+# read from the runtime once per launch. It is usually 192.168.64.1, but when
+# the container system recreates the default network it takes the next free
+# subnet, and leftover networks may hold that one. Left unset (so the
+# 192.168.64.1 fallback) if the runtime doesn't say. Newer releases print
+# ipv4Gateway/ipv4Subnet, older ones gateway/address; with only a subnet the
+# gateway is its first address.
+_box_resolve_gateway() {
+  [[ ${BOX_CTR[0]} == container ]] || return 0
+  BOX_DEFAULT_GATEWAY="$("${BOX_CTR[@]}" network inspect "$(_box_default_net)" 2>/dev/null | python3 -c '
+import ipaddress, json, sys
+try:
+    d = json.load(sys.stdin)
+    d = d[0] if isinstance(d, list) else d
+except Exception:
+    sys.exit()
+for part in (d.get("status") or {}, d.get("config") or {}, d):
+    if not isinstance(part, dict):
+        continue
+    for k in ("ipv4Gateway", "gateway"):
+        try:
+            print(ipaddress.IPv4Address(str(part[k]).split("/")[0])); sys.exit()
+        except (KeyError, ValueError):
+            pass
+    for k in ("ipv4Subnet", "subnet", "address"):
+        try:
+            print(ipaddress.IPv4Network(str(part[k]), strict=False).network_address + 1); sys.exit()
+        except (KeyError, ValueError):
+            pass
+')" || BOX_DEFAULT_GATEWAY=
+}
 
 # The address the box dials for a forwarded port.
 _box_forward_addr() {

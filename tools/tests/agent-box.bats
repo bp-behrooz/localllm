@@ -544,6 +544,63 @@ print(s.getsockname()[1], flush=True); time.sleep(30)' >"$BATS_TEST_TMPDIR/port"
   [[ $output == *"warning: nothing listens on 192.168.64.1:$pg for TCP:127.0.0.1:5432; see "*"/agent-box/socat-"* ]]
 }
 
+@test "bridges: a Mac reads the default network's gateway, in either format" {
+  as_mac
+  load_lib
+  # as container 0.x prints it, after a restart moved it off 192.168.64.0/24
+  export FAKE_NETWORK_JSON='[
+  {
+    "configuration" : {
+      "creationDate" : "2026-11-26T14:55:43Z",
+      "labels" : { "com.apple.container.resource.role" : "builtin" },
+      "mode" : "nat", "name" : "default", "options" : {},
+      "plugin" : "container-network-vmnet"
+    },
+    "id" : "default",
+    "status" : {
+      "ipv4Gateway" : "192.168.78.1",
+      "ipv4Subnet" : "192.168.78.0/24",
+      "ipv6Subnet" : "fdad:d151:e8da:e2ff::/64"
+    }
+  }
+]'
+  _box_resolve_gateway
+  [[ $(_box_gateway) == 192.168.78.1 ]]
+  call_has "container network inspect default"
+  FAKE_NETWORK_JSON='[{"id":"default","status":{"address":"192.168.65.0/24","gateway":"192.168.65.1"}}]'
+  _box_resolve_gateway
+  [[ $(_box_gateway) == 192.168.65.1 ]]
+  # only a subnet: its first address
+  FAKE_NETWORK_JSON='[{"id":"default","status":{"ipv4Subnet":"192.168.80.0/24"}}]'
+  _box_resolve_gateway
+  [[ $(_box_gateway) == 192.168.80.1 ]]
+  # the knob still wins
+  CL_BOX_HOST_GATEWAY=10.0.0.1
+  [[ $(_box_gateway) == 10.0.0.1 ]]
+  unset CL_BOX_HOST_GATEWAY
+  # nothing useful: the old default
+  FAKE_NETWORK_JSON='not json'
+  _box_resolve_gateway
+  [[ $(_box_gateway) == 192.168.64.1 ]]
+  unset FAKE_NETWORK_JSON
+  _box_resolve_gateway
+  [[ $(_box_gateway) == 192.168.64.1 ]]
+}
+
+@test "bridges: a Mac serves its forwards on the default network's real gateway" {
+  as_mac
+  fake_mac_tools
+  export FAKE_BOX_IP=192.168.78.31
+  export FAKE_NETWORK_JSON='[{"id":"default","status":{"ipv4Subnet":"192.168.78.0/24","ipv4Gateway":"192.168.78.1"}}]'
+  FAKE_RUN_SLEEP=3 run_box --host-port=5432 --shell -c true
+  [[ $status -eq 0 ]]
+  [[ $output != *"nothing listens"* ]]
+  local pg
+  pg="$(sed -n 's#^BOX_HOST_PORTS=5432:##p' "$FAKE_DIR/run.args")"
+  run_has --env BOX_HOST_GATEWAY=192.168.78.1
+  grep -qxF "TCP-LISTEN:$pg,bind=192.168.78.1,reuseaddr,fork,range=192.168.78.31/32 TCP:127.0.0.1:5432" "$FAKE_DIR/socat.calls"
+}
+
 @test "logs: each launch's is capped, and only the newest are kept" {
   load_lib
   BOX_LOG_MAX=300 BOX_LOGS_KEPT=3
