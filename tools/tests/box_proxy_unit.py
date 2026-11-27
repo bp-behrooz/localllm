@@ -172,6 +172,13 @@ class ProxyTests(unittest.TestCase):
                 "path": "~/j/calls.jsonl", "calls": ["llm.example.com"]}}))
             CLI["load_config"](str(path))
 
+    def test_journal_path_expands_a_leading_home(self):
+        # `box-proxy run` hands the addon the documented "~/..." path verbatim.
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            addon.Calls("~/calls.jsonl", "s").write({"tool": "bash"})
+            self.assertTrue(Path(tmp, "calls.jsonl").is_file())
+            self.assertFalse(Path(tmp, "~").exists())
+
     def test_rules_must_be_objects_with_a_closed_placeholder(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"

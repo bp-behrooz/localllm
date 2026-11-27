@@ -166,7 +166,9 @@ class Calls:
     """
 
     def __init__(self, path, session):
-        self.path = path
+        # `~/...` arrives verbatim from a standalone `box-proxy run`; the launch
+        # path rewrites it to /var/journal before we ever see it.
+        self.path = os.path.expanduser(path)
         self.session = session
         self.lock = threading.Lock()
 
