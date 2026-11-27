@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 eval "$(sed -n '/^is_radiance()/,/^}/p' setup.sh)"
 declare -F is_radiance >/dev/null || { echo "FAIL: is_radiance() not found in setup.sh"; exit 1; }
 eval "$(sed -n '/^declare -A PRESET=(/,/^)/p' setup.sh)"   # the real shipped table
+shipped=("${!PRESET[@]}")   # lines 32 and 88 add fixtures over the shipped names
 fail() { echo "FAIL: $1"; exit 1; }
 
 is_radiance qwen3.8-radiance || fail "shipped radiance preset not detected"
@@ -106,5 +107,13 @@ pin=$(sed -n 's/^IMAGE=.*@\(sha256:[0-9a-f]*\)}.*/\1/p' pool/serve-radiance.sh)
 grep -q "radiance@$pin" docs/presets.md || fail "docs/presets.md doesn't carry the pin's digest"
 stale=$(grep -o 'radiance@sha256:[0-9a-f]*' docs/presets.md | grep -v "$pin" | sort -u)
 [[ -z $stale ]] || fail "docs/presets.md names a digest the pin doesn't: $stale"
+# the docs and the table name the same presets: a drifted name strands one, and
+# docs/presets.md is the only note on where a .rad comes from and how to rebuild it
+for p in "${shipped[@]}"; do
+  grep -q "\`$p\`" docs/presets.md || fail "docs/presets.md doesn't document $p"
+done
+for d in $(grep -oE '^- `[^`]+`' docs/presets.md | cut -d'`' -f2); do
+  [[ " ${shipped[*]} " == *" $d "* ]] || fail "docs/presets.md documents unknown preset $d"
+done
 python3 pool/serve_radiance_test.py || fail "radiance wrapper regression"
 echo "setup-test ok"
