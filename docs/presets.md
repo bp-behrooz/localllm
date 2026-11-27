@@ -13,7 +13,12 @@ RDNA4 kernels and speculative decoding:
   path, IQ4R-V4 routed experts, vocabulary-weighted head; 113.3 GiB), 256K
   context. The experts that don't fit VRAM stream from a pinned host pool
   (`--host-pool-mib 24576` total across both GPUs, so 12 GiB per card), and idle
-  sessions move to RAM (up to 4 GiB). Sized for 2× 32 GB cards, 96 GB of RAM
+  sessions move to RAM (up to 4 GiB). The 47.7 GiB n-gram table is read from the
+  `.rad` on disk (`--ngram-placement disk`) instead of the locked RAM copy
+  `auto` would make on a roomy host: ~48 GiB less RAM held, a few percent of
+  speed on a local NVMe (rows come through a small row cache, prefetched a
+  step ahead). Needs a local O_DIRECT filesystem under the models dir; on
+  btrfs, store the `.rad` uncompressed (`chattr +C`). Sized for 2× 32 GB cards
   and the 114 GiB model on the `/opt` disk.
 - `qwen3.8-flash-next-uncensored`: the same Qwen3.8-Flash-Next in IQR-V4 as an
   uncensored fine-tune ([`StillDeadcode/qwen3.8-next-flash-uncensored-iqr-v4`](https://huggingface.co/StillDeadcode/qwen3.8-next-flash-uncensored-iqr-v4)),
