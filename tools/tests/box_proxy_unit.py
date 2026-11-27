@@ -172,6 +172,20 @@ class ProxyTests(unittest.TestCase):
                 "path": "~/j/calls.jsonl", "calls": ["llm.example.com"]}}))
             CLI["load_config"](str(path))
 
+    def test_rules_must_be_objects_with_a_closed_placeholder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            for rules in ({"a": {}}, "nope", [None], [1], ["host"]):
+                path.write_text(json.dumps({"allow": "all", "rules": rules}))
+                with self.subTest(rules=rules), self.assertRaisesRegex(SystemExit, "rule"):
+                    CLI["load_config"](str(path))
+            rule = {"host": "api.example.com", "fake_env": []}
+            for val in ("Bearer {env:TOKEN", "{env:TOKEN}}", 5, ["{env:TOKEN}"]):
+                path.write_text(json.dumps({"allow": "all",
+                                            "rules": [dict(rule, **{"with": val})]}))
+                with self.subTest(val=val), self.assertRaisesRegex(SystemExit, "\"with\""):
+                    CLI["load_config"](str(path))
+
     def test_hosts_compare_like_dns_names(self):
         proxy = addon.BoxProxy()
         proxy.allow = ["API.GitHub.com.", "*.Example.com"]

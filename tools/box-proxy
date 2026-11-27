@@ -92,13 +92,24 @@ def load_config(path):
         sys.exit('box-proxy: "allow" must be a list of hosts, "all" or "none"')
     if isinstance(allow, list) and any(not isinstance(p, str) or not p for p in allow):
         sys.exit('box-proxy: "allow" entries must be non-empty host strings')
-    for r in cfg.get("rules") or []:
+    rules = cfg.get("rules") or []
+    if not isinstance(rules, list):
+        sys.exit('box-proxy: "rules" must be a list of rule objects')
+    for r in rules:
+        if not isinstance(r, dict):
+            sys.exit(f"box-proxy: every rule must be an object, not {r!r}")
         if "respond" not in r and not r.get("with"):
             sys.exit(f"box-proxy: rule {r} has neither \"with\" nor \"respond\"")
         if not isinstance(r.get("host"), str) or not r["host"]:
             sys.exit('box-proxy: every rule needs a non-empty "host" (use "*" explicitly for all hosts)')
-        if "with" in r and "{" not in r["with"]:
-            sys.exit(f"box-proxy: rule {r}: \"with\" holds no {{name}} or {{cmd:...}}")
+        if "with" in r:
+            w = r["with"]
+            if not isinstance(w, str) or "{" not in w:
+                sys.exit(f"box-proxy: rule {r}: \"with\" holds no {{name}} or {{cmd:...}}")
+            if w.count("{") != w.count("}"):
+                # expand() would send the unclosed placeholder verbatim, so the
+                # request goes out with no credential and no error.
+                sys.exit(f"box-proxy: rule {r}: \"with\" has an unclosed placeholder")
         if "with" in r and "fake_env" not in r:
             sys.exit('box-proxy: credential rules need "fake_env": ["CLIENT_TOKEN"] '
                      '(or [] if no fake env is needed)')
