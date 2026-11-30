@@ -11,9 +11,9 @@ set -euo pipefail
 model=$1
 shift
 MODEL_DIR=/opt/localllm/models
-# pinned by digest (2.3.0): presets pass engine flags that releases rename
+# pinned by digest (2.4.1): presets pass engine flags that releases rename
 # or drop, so bump this together with them
-IMAGE=${RADIANCE_IMAGE:-docker.io/stilldeadcode/radiance@sha256:1e0fe6a2c310e483e9e66e8446ba274ee767f06044f6761ababd593d7517af12}
+IMAGE=${RADIANCE_IMAGE:-docker.io/stilldeadcode/radiance@sha256:35eeee1966e4f6e04173922e0acbe277ec6f3dc63f123adf43943273b7247db7}
 # NAME is pool-<preset>-<port>; the YAML model key must match the client's model.
 preset=${NAME#pool-}; preset=${preset%-"$PORT"}
 [[ -n $preset && $NAME == "pool-$preset-$PORT" ]] || {
