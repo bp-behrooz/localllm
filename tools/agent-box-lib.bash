@@ -609,12 +609,27 @@ _box_custom_stamp() {
   printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/agent-box/$BOX_IMAGE.custom"
 }
 
+# The agent's npm launcher (pi, claude, opencode) has an `env node` shebang,
+# so mise's shims would run the agent itself on the project's node, which can
+# be older than the agent needs (pi: enableCompileCache, node 22.8). Replace
+# the launcher with a wrapper on the image's own node; every other command
+# keeps the project's node through the shims. A native launcher (agy) fails
+# the shebang check and is left alone.
+_box_dockerfile_node_pin() {
+  printf '%s\n' \
+    "RUN p=\"\$(command -v $1)\" \\" \
+    " && if head -c 100 \"\$p\" | head -n 1 | grep -q '^#!.*node'; then \\" \
+    "      r=\"\$(readlink -f \"\$p\")\" && rm \"\$p\" \\" \
+    " && printf '#!/bin/sh\\nexec /usr/bin/node \"%s\" \"\$@\"\\n' \"\$r\" >\"\$p\" \\" \
+    " && chmod +x \"\$p\"; fi"
+}
+
 # box_build_image [note]   note is shown in the build banner, e.g. "pi@latest"
 box_build_image() {
   # Cleaned up by hand rather than with a RETURN trap: bash leaves such a trap
   # registered after the function returns, and it would fire again — with $ctx
   # long gone — when box_ensure_image returns.
-  local ctx note="${1-}" rc=0 nocache=() tail size
+  local ctx note="${1-}" rc=0 nocache=() tail size cmd
   # --rebuild: skip the layer cache, else `npm install ...@latest` is reused stale
   [[ ${2-0} -eq 1 ]] && nocache=(--no-cache)
   # box-entry goes in front of the agent. Only the exec form can be rewritten,
@@ -625,11 +640,14 @@ box_build_image() {
     echo "error: $BOX_IMAGE's Dockerfile tail needs an exec-form ENTRYPOINT [\"...\"]" >&2
     return 1
   }
+  cmd="$(printf '%s\n' "$tail" |
+    sed -n 's|^ENTRYPOINT \["/usr/local/bin/box-entry", "\([^"]*\)".*|\1|p')"
   ctx=$(mktemp -d)
 
   {
     box_dockerfile_base
     printf '%s\n' "$tail"
+    _box_dockerfile_node_pin "$cmd"
     _box_dockerfile_custom
     _box_dockerfile_seed
   } >"$ctx/Dockerfile"

@@ -61,6 +61,38 @@ load helpers
   [[ $output == *"LABEL agent-box.bind0=$(_box_bind0_stamp)"* ]]
 }
 
+# Run _box_dockerfile_node_pin's RUN body against a stub launcher on PATH.
+node_pin_run() {
+  local body
+  body="$(_box_dockerfile_node_pin "$1" | sed -e 's/^RUN //' -e 's/ \\$//' | tr '\n' ' ')"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run sh -c "$body"
+}
+
+@test "image: the agent's node launcher is pinned to the image's node" {
+  load_lib
+  mkdir bin real
+  printf '#!/usr/bin/env node\nconsole.log(1)\n' >real/cli.js
+  chmod +x real/cli.js
+  ln -s "$BATS_TEST_TMPDIR/real/cli.js" bin/pi
+  node_pin_run pi
+  [[ $status -eq 0 ]]
+  # the wrapper execs the image's node on the resolved script, and the
+  # symlink's target (the package's cli.js) is untouched
+  [[ ! -L bin/pi && -x bin/pi ]]
+  grep -q "exec /usr/bin/node \"$BATS_TEST_TMPDIR/real/cli.js\"" bin/pi
+  [[ $(head -n 1 real/cli.js) == '#!/usr/bin/env node' ]]
+}
+
+@test "image: a native agent launcher is left alone" {
+  load_lib
+  mkdir bin
+  printf '\177ELF\002\001\001' >bin/agy
+  chmod +x bin/agy
+  node_pin_run agy
+  [[ $status -eq 0 ]]
+  [[ $(head -c 4 bin/agy) == $'\177ELF' ]]
+}
+
 @test "runtime: krun refuses memory it can't size" {
   load_lib
   BOX_RUN_ARGS=()
@@ -1105,6 +1137,7 @@ PY
   grep -q '@dietrichgebert/ponytail' "$FAKE_DIR/Dockerfile"
   grep -qx 'LABEL opencode-box.plugins=1' "$FAKE_DIR/Dockerfile"
   grep -q 'test -f "/opt/opencode-plugins/node_modules/@dietrichgebert/ponytail/.opencode/plugins/ponytail.mjs"' "$FAKE_DIR/Dockerfile"
+  grep -q 'command -v opencode' "$FAKE_DIR/Dockerfile"
 }
 
 @test "opencode quiet: no catalog fetch, update check or LSP downloads" {
