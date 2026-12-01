@@ -284,6 +284,11 @@ wsl_note() {
   run_has --entrypoint /usr/local/bin/box-entry
   run_has --env ANTHROPIC_CUSTOM_HEADERS
   run_has --env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+  run_has --env ENABLE_CLAUDEAI_MCP_SERVERS=false
+  run_has --env GH_NO_UPDATE_NOTIFIER=1
+  run_has --env GH_NO_EXTENSION_UPDATE_NOTIFIER=1
+  run_has --env NPM_CONFIG_UPDATE_NOTIFIER=false
+  run_has --env DO_NOT_TRACK=1
   run_has claude-box bash
   run_has -c true
   run_lacks -t
@@ -1147,6 +1152,7 @@ PY
   run_has --env OPENCODE_DISABLE_MODELS_FETCH=1
   run_has --env OPENCODE_DISABLE_AUTOUPDATE=1
   run_has --env OPENCODE_DISABLE_LSP_DOWNLOAD=1
+  run_has --env OPENCODE_DISABLE_SHARE=true
 }
 
 @test "opencode search: --search without a key is refused before anything runs" {

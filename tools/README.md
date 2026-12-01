@@ -426,10 +426,11 @@ telemetry, update checks (the version lives in the image) and catalog fetches.
 
 | box | sets |
 |---|---|
-| `claude-box` | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` |
+| all boxes | `GH_NO_UPDATE_NOTIFIER=1`, `GH_NO_EXTENSION_UPDATE_NOTIFIER=1`, `NPM_CONFIG_UPDATE_NOTIFIER=false`, `DO_NOT_TRACK=1` |
+| `claude-box` | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `ENABLE_CLAUDEAI_MCP_SERVERS=false` |
 | `agy-box` | `AGY_CLI_DISABLE_AUTO_UPDATE=true`; telemetry is an account setting, turn it off in `/config` |
 | `pi-box` | `PI_OFFLINE=1`; its packages are baked into the image (see below) |
-| `opencode-box` | `OPENCODE_DISABLE_MODELS_FETCH=1`, `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_LSP_DOWNLOAD=1` |
+| `opencode-box` | `OPENCODE_DISABLE_MODELS_FETCH=1`, `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_LSP_DOWNLOAD=1`, `OPENCODE_DISABLE_SHARE=true` |
 | `ocr-box` | `OCR_NO_UPDATE=1` |
 
 pi's packages live in the image under `/opt/pi-packages`; OpenCode's Ponytail

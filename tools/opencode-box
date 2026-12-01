@@ -354,7 +354,7 @@ oc_db="${oc_db%-}.db"
 
 # Quiet: no models.dev catalog fetch (the build ships a snapshot, and sync
 # writes the local models), no update check (the version lives in the image),
-# no LSP server downloads.
+# no LSP server downloads, and no session sharing.
 box_run "${BOX_RUN_ARGS[@]}" \
   --env LOCAL_LLM_API_KEY \
   --env OPENCODE_API_KEY \
@@ -364,5 +364,6 @@ box_run "${BOX_RUN_ARGS[@]}" \
   --env OPENCODE_DISABLE_MODELS_FETCH=1 \
   --env OPENCODE_DISABLE_AUTOUPDATE=1 \
   --env OPENCODE_DISABLE_LSP_DOWNLOAD=1 \
+  --env OPENCODE_DISABLE_SHARE=true \
   ${BOX_SEARCH_ENV[@]+"${BOX_SEARCH_ENV[@]}"} \
   "$BOX_IMAGE" "$@"

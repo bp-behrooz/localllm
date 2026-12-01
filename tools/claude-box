@@ -177,4 +177,5 @@ box_run "${BOX_RUN_ARGS[@]}" \
   --env ANTHROPIC_MODEL \
   --env IS_SANDBOX=1 \
   --env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+  --env ENABLE_CLAUDEAI_MCP_SERVERS=false \
   "$BOX_IMAGE" "$@"

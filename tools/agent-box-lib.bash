@@ -2148,6 +2148,11 @@ box_run_args() {
     # sit on a prompt no agent can answer. The box only ever sees $PWD.
     --env "MISE_TRUSTED_CONFIG_PATHS=$PWD"
     --env MISE_YES=1
+    # Quiet common base tools (gh, npm) and CLIs that honor DO_NOT_TRACK.
+    --env GH_NO_UPDATE_NOTIFIER=1
+    --env GH_NO_EXTENSION_UPDATE_NOTIFIER=1
+    --env NPM_CONFIG_UPDATE_NOTIFIER=false
+    --env DO_NOT_TRACK=1
   )
   _box_size_args
   # A terminal only when there is one: `claude-box --shell -c ...` then also
