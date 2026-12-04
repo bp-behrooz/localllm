@@ -143,7 +143,7 @@ example.com {
     handle_path /localllm/* {
         @api path /v1/* /model/info /model_group/info
         handle @api {
-            reverse_proxy gpu-box:4000
+            reverse_proxy gpu-host:4000
         }
         respond 404
     }
