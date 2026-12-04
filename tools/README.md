@@ -25,6 +25,26 @@ them together.
 claude-box and agy-box sign in on first launch (agy prints a URL; paste the
 code back). Logins survive `--clean`.
 
+## Naming
+
+Three tiers, and everything here follows one of them:
+
+- `xxx-box` — belongs to one box: the scripts (`claude-box`, `pi-box`, ...),
+  their homes (`~/.claude-box`, `~/.pi-box`, ...), their env knobs
+  (`CL_BOX_*`, `PI_BOX_*`, ...), their image labels (`opencode-box.plugins`).
+- `box-*` — shared machinery: `box-proxy`, `box-secret`, `box-gh-token`,
+  `box-bind0.so`, the `box_*` functions in `agent-box-lib.bash`, and the
+  `~/.box.<profile>.env` / `.dockerfile` / `.proxy.json` / `.up` / `.down`
+  config files (dots separate the profile name from the file kind).
+- `agent-box` — the family as a whole: the lib's filename, the XDG dirs
+  (`~/.config/agent-box/`, `~/.local/state/agent-box/`), the image labels
+  every box carries (`agent-box.entry`, ...), tests and CI.
+
+A profile is per project, not per box: `--profile db` reads the same
+`~/.box.db.env` and runs the same `.up`/`.down` hooks whichever box launches
+it, because what a profile brings up — a database, a pgbouncer, whatever the
+project needs — doesn't depend on which agent is driving.
+
 ## Setup
 
 **Mac:** Apple Silicon, macOS 26, `brew install container socat`.
