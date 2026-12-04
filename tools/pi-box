@@ -147,13 +147,28 @@ try:
 except Exception as e:
     sys.exit(f"error: could not fetch {root}/model/info: {e}")
 
+THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 models = []
+default_thinking = {}
 for m in data:
     entry = {"id": m["model_name"]}
-    ctx = (m.get("model_info") or {}).get("max_input_tokens")
+    mi = m.get("model_info") or {}
+    ctx = mi.get("max_input_tokens")
     if ctx:
         entry["contextWindow"] = ctx
         entry["maxTokens"] = min(32768, ctx // 4)
+    levels = [l for l in (mi.get("thinking_levels") or []) if l in THINKING_LEVELS]
+    if levels:
+        entry["reasoning"] = True
+        entry["thinkingLevelMap"] = {
+            lvl: ("none" if lvl == "off" else lvl) if lvl in levels else None
+            for lvl in THINKING_LEVELS
+        }
+        toggleable = len(levels) > 1 or levels[0] == "off"
+        entry["compat"] = {"supportsReasoningEffort": toggleable}
+        default_lvl = mi.get("default_thinking_level")
+        if default_lvl in levels:
+            default_thinking[f"local/{m['model_name']}"] = (default_lvl, levels)
     models.append(entry)
 if not models:
     sys.exit("error: the server reported no models")
@@ -192,6 +207,11 @@ if (settings.get("defaultProvider"), settings.get("defaultModel")) != (provider,
     settings["defaultProvider"] = provider
     settings["defaultModel"] = model
     print("==> default model %s/%s" % (provider, model), file=sys.stderr)
+if default_thinking:
+    mtl = settings.setdefault("modelThinkingLevels", {})
+    for key, (default_lvl, levels) in default_thinking.items():
+        if mtl.get(key) not in levels:
+            mtl[key] = default_lvl
 spath.write_text(json.dumps(settings, indent=2) + "\n")
 PYEOF
 }

@@ -119,4 +119,26 @@ for d in $(grep -oE '^- `[^`]+`' docs/presets.md | cut -d'`' -f2); do
   [[ " ${shipped[*]} " == *" $d "* ]] || fail "docs/presets.md documents unknown preset $d"
 done
 python3 pool/serve_radiance_test.py || fail "radiance wrapper regression"
+
+# PRESET_THINKING: every shipped entry is valid JSON, and malformed specs fail
+eval "$(sed -n '/^declare -A PRESET_THINKING=(/,/^)/p' setup.sh)"
+for fn in preset_thinking_json validate_preset_thinking; do
+  eval "$(sed -n "/^$fn()/,/^}/p" setup.sh)"
+  declare -F "$fn" >/dev/null || fail "$fn() not found in setup.sh"
+done
+eval "$(sed -n '/^declare -A PRESET=(/,/^)/p' setup.sh)"
+validate_preset_thinking || fail "shipped PRESET_THINKING failed validation"
+for p in "${shipped[@]}"; do
+  [[ -n ${PRESET_THINKING[$p]:-} ]] || fail "shipped preset $p missing from PRESET_THINKING"
+  frag=$(preset_thinking_json "$p")
+  python3 -c 'import json,sys; d=json.loads("{"+sys.argv[1].lstrip(", ")+"}"); assert d["thinking"]["default"] in d["thinking"]["levels"]' "$frag" \
+    || fail "invalid thinking JSON for $p: $frag"
+done
+for bad in "bogus|bogus" "low,low|low" "off,low|high" "off,low"; do
+  out=$(PRESET_THINKING=([bad]="$bad") preset_thinking_json bad 2>&1)
+  [[ $? -ne 0 ]] || fail "invalid PRESET_THINKING '$bad' was accepted: $out"
+done
+out=$(PRESET_THINKING=([ghost]="off,high|high") validate_preset_thinking 2>&1)
+[[ $? -ne 0 && $out == *"unknown preset"* ]] || fail "unknown preset in PRESET_THINKING was accepted: $out"
+
 echo "setup-test ok"

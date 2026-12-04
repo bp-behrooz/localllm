@@ -87,6 +87,10 @@ Models are defined in the `PRESET` table at the top of `setup.sh`:
   them per request.
 - `-c` (context size) is also published through the server's `/model/info` so
   clients can discover each model's window.
+- **Thinking levels**: `PRESET_THINKING` in `setup.sh`
+  (`[name]="levels|default"`) publishes each model's supported thinking levels
+  and default through `/model/info` so `pi-box` and `opencode-box` expose the
+  right levels and defaults.
 
 Two extras:
 

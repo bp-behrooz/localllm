@@ -913,6 +913,48 @@ json.dump(s, open(p, "w"))'
   [[ $status -ne 0 && $output == *"not served"* ]]
 }
 
+@test "pi sync: maps thinking levels and defaults from /model/info" {
+  mkdir -p "$BATS_TEST_TMPDIR/llm/model"
+  cat >"$BATS_TEST_TMPDIR/llm/model/info" <<'JSON'
+{"data":[
+  {"model_name":"qwen4","model_info":{"max_input_tokens":262144,"supports_reasoning":true,"thinking_levels":["off","low","high","xhigh"],"default_thinking_level":"high"}},
+  {"model_name":"flint","model_info":{"max_input_tokens":262144,"supports_reasoning":true,"thinking_levels":["high"],"default_thinking_level":"high"}},
+  {"model_name":"plain","model_info":{"max_input_tokens":32768}}
+]}
+JSON
+  pi_sync
+  [[ $status -eq 0 ]]
+  python3 - "$PI_BOX_HOME/.pi/agent/models.json" "$PI_BOX_HOME/.pi/agent/settings.json" <<'PY'
+import json, sys
+models = {m["id"]: m for m in json.load(open(sys.argv[1]))["providers"]["local"]["models"]}
+assert models["qwen4"]["reasoning"] is True
+assert models["qwen4"]["compat"] == {"supportsReasoningEffort": True}
+assert models["qwen4"]["thinkingLevelMap"] == {
+    "off": "none", "minimal": None, "low": "low", "medium": None,
+    "high": "high", "xhigh": "xhigh", "max": None,
+}
+assert models["flint"]["reasoning"] is True
+assert models["flint"]["compat"] == {"supportsReasoningEffort": False}
+assert models["flint"]["thinkingLevelMap"] == {
+    "off": None, "minimal": None, "low": None, "medium": None,
+    "high": "high", "xhigh": None, "max": None,
+}
+assert "reasoning" not in models["plain"] and "thinkingLevelMap" not in models["plain"]
+
+settings = json.load(open(sys.argv[2]))
+assert settings["modelThinkingLevels"] == {"local/qwen4": "high", "local/flint": "high"}
+settings["modelThinkingLevels"] = {"local/qwen4": "low", "local/flint": "off"}
+json.dump(settings, open(sys.argv[2], "w"))
+PY
+  pi_sync
+  [[ $status -eq 0 ]]
+  python3 - "$PI_BOX_HOME/.pi/agent/settings.json" <<'PY'
+import json, sys
+mtl = json.load(open(sys.argv[1]))["modelThinkingLevels"]
+assert mtl == {"local/qwen4": "low", "local/flint": "high"}, mtl
+PY
+}
+
 # ----------------------------------------------------------- pi-box quiet ----
 pi_run() {
   export PI_BOX_HOME="$BATS_TEST_TMPDIR/pi-home" PI_BOX_RUNTIME=crun \
@@ -1023,6 +1065,33 @@ assert cfg["plugin"] == ["/opt/opencode-plugins/node_modules/@dietrichgebert/pon
   oc_pick localllm/llama-4-scout
   oc_sync
   [[ $(oc_start) == localllm/qwen3-coder ]]
+}
+
+@test "opencode sync: maps thinking levels to reasoning and variants" {
+  mkdir -p "$BATS_TEST_TMPDIR/llm/model"
+  cat >"$BATS_TEST_TMPDIR/llm/model/info" <<'JSON'
+{"data":[
+  {"model_name":"qwen4","model_info":{"max_input_tokens":262144,"supports_reasoning":true,"thinking_levels":["off","low","high","xhigh"],"default_thinking_level":"high"}},
+  {"model_name":"flint","model_info":{"max_input_tokens":262144,"supports_reasoning":true,"thinking_levels":["high"],"default_thinking_level":"high"}},
+  {"model_name":"plain","model_info":{"max_input_tokens":32768}}
+]}
+JSON
+  oc_sync
+  [[ $status -eq 0 ]]
+  python3 - "$OC_BOX_HOME/.config/opencode/opencode.json" <<'PY'
+import json, sys
+models = json.load(open(sys.argv[1]))["provider"]["localllm"]["models"]
+assert models["qwen4"]["reasoning"] is True
+assert models["qwen4"]["variants"] == {
+    "off": {"reasoningEffort": "none"},
+    "low": {"reasoningEffort": "low"},
+    "high": {"reasoningEffort": "high"},
+    "xhigh": {"reasoningEffort": "xhigh"},
+}
+assert models["flint"]["reasoning"] is True
+assert "variants" not in models["flint"]
+assert "reasoning" not in models["plain"] and "variants" not in models["plain"]
+PY
 }
 
 # -------------------------------------------- opencode-box private server ----

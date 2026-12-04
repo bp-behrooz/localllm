@@ -164,13 +164,24 @@ try:
 except Exception as e:
     sys.exit(f"error: could not fetch {root}/model/info: {e}")
 
+THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 models = {}
 for m in data:
     name = m["model_name"]
     entry = {"name": name}
-    ctx = (m.get("model_info") or {}).get("max_input_tokens")
+    mi = m.get("model_info") or {}
+    ctx = mi.get("max_input_tokens")
     if ctx:
         entry["limit"] = {"context": ctx, "output": min(32768, ctx // 4)}
+    levels = [l for l in (mi.get("thinking_levels") or []) if l in THINKING_LEVELS]
+    if levels:
+        entry["reasoning"] = True
+        toggleable = len(levels) > 1 or levels[0] == "off"
+        if toggleable:
+            entry["variants"] = {
+                lvl: {"reasoningEffort": "none" if lvl == "off" else lvl}
+                for lvl in levels
+            }
     models[name] = entry
 if not models:
     sys.exit("error: the server reported no models")

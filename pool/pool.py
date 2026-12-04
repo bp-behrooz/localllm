@@ -384,16 +384,27 @@ async def models():
                      for n in _ordered_presets()]}
 
 
+def _thinking_meta(preset):
+    t = preset.get("thinking")
+    if not isinstance(t, dict) or not t.get("levels"):
+        return {}
+    meta = {"supports_reasoning": True, "thinking_levels": list(t["levels"])}
+    if t.get("default"):
+        meta["default_thinking_level"] = t["default"]
+    return meta
+
+
 @app.get("/model/info")
 async def model_info():
-    """Context sizes per preset (shape kept from the LiteLLM era for clients)."""
+    """Context sizes and thinking capabilities per preset (shape kept from the LiteLLM era for clients)."""
     data = []
     for name in _ordered_presets():
         p = PRESETS[name]
         # llama-server presets carry `-c N`; cmd presets may carry MAXLEN=N
         ctx = re.search(r"(?:-c |MAXLEN=)(\d+)", p.get("args") or p.get("cmd", ""))
-        data.append({"model_name": name,
-                     "model_info": {"max_input_tokens": int(ctx.group(1))} if ctx else {}})
+        info = {"max_input_tokens": int(ctx.group(1))} if ctx else {}
+        info.update(_thinking_meta(p))
+        data.append({"model_name": name, "model_info": info})
     return {"data": data}
 
 
@@ -406,7 +417,7 @@ async def model_group_info():
         p = PRESETS[name]
         ctx = re.search(r"(?:-c |MAXLEN=)(\d+)", p.get("args") or p.get("cmd", ""))
         max_in = int(ctx.group(1)) if ctx else DEFAULT_CTX
-        data.append({
+        entry = {
             "model_group": name,
             "mode": "chat",
             "supports_function_calling": True,
@@ -414,7 +425,9 @@ async def model_group_info():
             "max_output_tokens": min(8192, max_in // 4),
             "input_cost_per_token": 0,
             "output_cost_per_token": 0,
-        })
+        }
+        entry.update(_thinking_meta(p))
+        data.append(entry)
     return {"data": data}
 
 
@@ -510,7 +523,9 @@ def selftest():
     PRESETS = {"a": {"hf": "org/a-GGUF:Q4", "gpus": 1, "args": "-c 4096"},
                "b": {"hf": "org/b-GGUF:Q4", "gpus": 1, "args": ""},
                "big": {"hf": "org/big-GGUF", "gpus": 2, "args": ""},
-               "rad": {"cmd": "MAXLEN=1234 ./fake-serve.sh", "gpus": 2}}
+               "rad": {"cmd": "MAXLEN=1234 ./fake-serve.sh", "gpus": 2,
+                       "thinking": {"levels": ["off", "low", "high", "xhigh"],
+                                    "default": "high"}}}
     for p in PRESETS.values():
         if "hf" in p:
             os.makedirs(os.path.join(work, "models--" + p["hf"].split(":")[0].replace("/", "--")))
@@ -666,7 +681,16 @@ def selftest():
         r = await api.get("/model/info")
         info = {m["model_name"]: m["model_info"] for m in r.json()["data"]}
         assert info["a"] == {"max_input_tokens": 4096} and info["b"] == {}
-        assert info["rad"] == {"max_input_tokens": 1234}
+        assert info["rad"] == {"max_input_tokens": 1234,
+                               "supports_reasoning": True,
+                               "thinking_levels": ["off", "low", "high", "xhigh"],
+                               "default_thinking_level": "high"}, info["rad"]
+        r = await api.get("/model_group/info")
+        groups = {m["model_group"]: m for m in r.json()["data"]}
+        assert "supports_reasoning" not in groups["a"] and "supports_reasoning" not in groups["b"]
+        assert groups["rad"]["supports_reasoning"] is True
+        assert groups["rad"]["thinking_levels"] == ["off", "low", "high", "xhigh"]
+        assert groups["rad"]["default_thinking_level"] == "high"
         r = await api.post("/v1/chat/completions", json={"model": "nope"})
         assert r.status_code == 404, r.status_code
         a = await acquire("a")

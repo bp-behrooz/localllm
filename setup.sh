@@ -62,6 +62,28 @@ declare -A PRESET=(
   [flint]="2|cmd|MAXLEN=262144 /opt/localllm/serve-radiance.sh flint-iq8r.rad --kv-cache-dtype i8"
 )
 
+# Optional per-preset thinking/reasoning capabilities, published via /model/info:
+#   "levels|default"
+#   levels:  comma-separated levels from {off,minimal,low,medium,high,xhigh,max}
+#   default: the model's default level (must be in levels; omit preset for non-thinking)
+# Radiance maps reasoning_effort="none" to enable_thinking=false on templates
+# that read enable_thinking, and passes "none"/"minimal" through on ladder
+# templates (Inkling 2). A single non-off level (flint) means always-on reasoning.
+declare -A PRESET_THINKING=(
+  [thinkingcap]="off,low,medium,xhigh|xhigh"
+  [qwen3.8-radiance]="off,low,medium,xhigh|xhigh"
+  [qwen3.8-iq4r]="off,low,medium,xhigh|xhigh"
+  [qwen3.8-flash-next]="off,low,medium,xhigh|xhigh"
+  [qwen3.8-flash-next-uncensored]="off,low,medium,xhigh|xhigh"
+  [gemma4-heretic]="off,high|high"
+  [nanbeige4.3]="off,high|high"
+  [nanbeige4.3-int4]="off,high|high"
+  [qwen4-35b]="off,low,high,xhigh|high"
+  [ornith-1.5]="off,high|high"
+  [inkling-2-mini]="off,minimal,low,medium,high,xhigh|high"
+  [flint]="high|high"
+)
+
 # preloaded by the pool at startup (space-separated preset names)
 PRELOAD="qwen4-35b"
 
@@ -236,6 +258,53 @@ key_add() { # <name>: prints the new key
   echo "$key"
 }
 
+preset_thinking_json() { # <preset>: prints ', "thinking": {...}' or empty; exits 1 on invalid spec
+  local spec="${PRESET_THINKING[$1]:-}"
+  [[ -n $spec ]] || return 0
+  local levels_csv def_level extra
+  IFS='|' read -r levels_csv def_level extra <<<"$spec"
+  if [[ -n $extra || -z $levels_csv || -z $def_level ]]; then
+    echo "$1: PRESET_THINKING must be 'levels|default' (got '$spec')" >&2
+    exit 1
+  fi
+  local -a lvls=()
+  local -A seen=()
+  local l json_lvls="" sep=""
+  IFS=',' read -ra lvls <<<"$levels_csv"
+  for l in "${lvls[@]}"; do
+    case "$l" in
+    off|minimal|low|medium|high|xhigh|max) ;;
+    *)
+      echo "$1: PRESET_THINKING invalid level '$l'" >&2
+      exit 1
+      ;;
+    esac
+    if [[ -n ${seen[$l]:-} ]]; then
+      echo "$1: PRESET_THINKING duplicate level '$l'" >&2
+      exit 1
+    fi
+    seen[$l]=1
+    json_lvls+="$sep\"$l\""
+    sep=", "
+  done
+  if [[ -z ${seen[$def_level]:-} ]]; then
+    echo "$1: PRESET_THINKING default '$def_level' is not in '$levels_csv'" >&2
+    exit 1
+  fi
+  printf ', "thinking": {"levels": [%s], "default": "%s"}' "$json_lvls" "$def_level"
+}
+
+validate_preset_thinking() {
+  local name
+  for name in "${!PRESET_THINKING[@]}"; do
+    [[ -n ${PRESET[$name]:-} ]] || {
+      echo "PRESET_THINKING names unknown preset '$name'" >&2
+      exit 1
+    }
+    preset_thinking_json "$name" >/dev/null
+  done
+}
+
 case "${1:-apply}" in
 key)
   id localllm &>/dev/null || { echo "run $0 first: no localllm user yet"; exit 1; }
@@ -358,6 +427,7 @@ grep -q '^HF_TOKEN=' /opt/localllm/env \
 chmod 600 /opt/localllm/env
 
 # ---------- pool config: every preset, placed on demand ----------
+validate_preset_thinking
 {
   echo '{'
   echo "  \"llama_bin\": \"${LLAMA_BIN}\","
@@ -369,11 +439,12 @@ chmod 600 /opt/localllm/env
   for name in "${!PRESET[@]}"; do
     IFS='|' read -r ngpus model args <<<"${PRESET[$name]}"
     [[ "$ngpus" =~ ^[12]$ ]] || { echo "preset $name: bad gpu count '$ngpus'"; exit 1; }
+    thinking_json=$(preset_thinking_json "$name")
     if [[ "$model" == cmd ]]; then
-      printf '%s    "%s": {"cmd": "%s", "gpus": %d}' "$sep" "$name" "$args" "$ngpus"
+      printf '%s    "%s": {"cmd": "%s", "gpus": %d%s}' "$sep" "$name" "$args" "$ngpus" "$thinking_json"
     else
-      printf '%s    "%s": {"hf": "%s", "gpus": %d, "args": "%s"}' \
-        "$sep" "$name" "$model" "$ngpus" "$args"
+      printf '%s    "%s": {"hf": "%s", "gpus": %d, "args": "%s"%s}' \
+        "$sep" "$name" "$model" "$ngpus" "$args" "$thinking_json"
     fi
     sep=$',\n'
   done
