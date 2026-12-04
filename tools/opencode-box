@@ -216,8 +216,9 @@ ensure_settings() {
   # TAVILY_API_KEY itself, which --search passes in.
   mkdir -p "$(dirname "$(config_path)")"
   OC_CONFIG="$(config_path)" OC_BOX_HIDE="${OC_BOX_HIDE-opencode}" OC_PONYTAIL="$OC_PONYTAIL" \
-    OC_BOX_SEARCH="$(box_knob SEARCH)" python3 - <<'PYEOF'
-import json, os, sys, urllib.request
+    OC_BOX_SEARCH="$(box_knob SEARCH)" OC_SYNC="$SYNC" \
+    OC_QWEN_CACHE="$OC_BOX_HOME/.local/state/opencode/qwencloud-models.json" python3 - <<'PYEOF'
+import json, os, sys, time, urllib.request
 from pathlib import Path
 
 cpath = Path(os.environ["OC_CONFIG"])
@@ -246,13 +247,41 @@ qopts["baseURL"] = qbase
 qopts["apiKey"] = "{env:QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY}"
 qkey = os.environ.get("QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY")
 if qkey:
-    try:
-        req = urllib.request.Request(f"{qbase}/models",
-                                     headers={"Authorization": f"Bearer {qkey}"})
-        listing = json.load(urllib.request.urlopen(req, timeout=5))["data"]
-    except Exception as e:
-        print(f"warning: could not list qwencloud models: {e}", file=sys.stderr)
-    else:
+    # The listing changes rarely, and fetching it on every launch added a network
+    # round trip to startup. Cache it in the box's state for a day, refresh on
+    # --sync, and fall back to a stale cache when a refresh fails.
+    cache = Path(os.environ["OC_QWEN_CACHE"])
+    listing = None
+    if os.environ.get("OC_SYNC") != "1":
+        try:
+            c = json.loads(cache.read_text())
+            if (isinstance(c, dict) and c.get("base") == qbase
+                    and time.time() - c.get("fetched", 0) < 86400
+                    and isinstance(c.get("models"), list)):
+                listing = c["models"]
+        except (OSError, ValueError):
+            pass
+    if listing is None:
+        try:
+            req = urllib.request.Request(f"{qbase}/models",
+                                         headers={"Authorization": f"Bearer {qkey}"})
+            listing = json.load(urllib.request.urlopen(req, timeout=5))["data"]
+        except Exception as e:
+            print(f"warning: could not list qwencloud models: {e}", file=sys.stderr)
+            try:
+                c = json.loads(cache.read_text())
+                if isinstance(c, dict) and isinstance(c.get("models"), list):
+                    listing = c["models"]
+            except (OSError, ValueError):
+                pass
+        else:
+            try:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_text(json.dumps(
+                    {"base": qbase, "fetched": time.time(), "models": listing}))
+            except OSError:
+                pass
+    if listing:
         mods = qwen.setdefault("models", {})
         nonchat = ("image", "audio", "video", "tts", "asr", "realtime", "wan")
         for item in listing:
@@ -317,6 +346,7 @@ if [[ $SYNC -eq 1 || ! -f "$(config_path)" ]]; then
   sync_models
 fi
 ensure_settings
+_box_timing "settings ensured"
 
 box_docker_bridge
 

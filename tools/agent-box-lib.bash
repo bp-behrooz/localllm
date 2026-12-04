@@ -62,6 +62,18 @@ box_knob() {
   printf '%s' "${val:-${2-}}"
 }
 
+# BOX_TIMING=1 stamps each launch phase with elapsed ms, to see where startup
+# goes. Off by default. python3 (already required) supplies the clock: macOS
+# date has no %N and bash 3.2 no EPOCHREALTIME.
+_BOX_T0=
+_box_timing() {
+  [[ ${BOX_TIMING:-0} == 1 ]] || return 0
+  local now
+  now="$(python3 -c 'import time;print(int(time.time()*1000))' 2>/dev/null)" || return 0
+  [[ -n $_BOX_T0 ]] || _BOX_T0=$now
+  printf '==> timing: %6d ms  %s\n' "$((now - _BOX_T0))" "$1" >&2
+}
+
 # _box_port N: success (0) when N is a TCP port, failure (1) otherwise. A leading
 # zero would read as octal in arithmetic, so read the value as decimal.
 _box_port() {
@@ -304,6 +316,23 @@ _box_wsl_conf() {
     END { print v }' "$BOX_WSL_CONF"
 }
 
+# One `podman info` per launch serves both the rootless check and SELinux: each
+# rootless call is a few hundred ms, and a launch used to make two. Cached in a
+# global; the first caller pays, the rest reuse. Empty when podman can't answer.
+BOX_PODMAN_SECURITY=
+_box_podman_security() {
+  [[ ${BOX_CTR[0]} == podman && -z $BOX_PODMAN_SECURITY ]] || return 0
+  BOX_PODMAN_SECURITY="$(podman info \
+    --format '{{.Host.Security.Rootless}}|{{.Host.Security.SELinuxEnabled}}' 2>/dev/null)" || BOX_PODMAN_SECURITY=
+  # An older podman without the SELinux field fails the combined template: fall
+  # back to the rootless flag alone, and _box_selinux asks the kernel as it used to.
+  if [[ -z $BOX_PODMAN_SECURITY ]]; then
+    local r
+    r="$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null)" || r=
+    [[ -z $r ]] || BOX_PODMAN_SECURITY="$r|"
+  fi
+}
+
 box_require_runtime() {
   if [[ ${BOX_CTR[0]} == podman ]]; then
     command -v podman >/dev/null 2>&1 || {
@@ -315,10 +344,12 @@ box_require_runtime() {
     # box. Rootless maps the box's root to your own uid.
     local rootless
     # stderr stays out: podman warns there (cgroup manager etc.) even when fine
-    rootless="$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null)" || {
+    _box_podman_security
+    [[ -n $BOX_PODMAN_SECURITY ]] || {
       echo "error: podman is not usable here; run \`podman info\` to see why" >&2
       exit 1
     }
+    rootless="${BOX_PODMAN_SECURITY%%|*}"
     [[ $rootless == true ]] || {
       echo "error: podman is not rootless here; run the box as your own user (see tools/README.md)" >&2
       exit 1
@@ -339,6 +370,7 @@ box_require_runtime() {
         exit 1
       }
     fi
+    _box_timing "runtime checked"
     return 0
   fi
 
@@ -357,15 +389,25 @@ box_require_runtime() {
   # After that: taking the alias down restarts the container system, which
   # can move the default network.
   _box_resolve_gateway
+  _box_timing "runtime checked"
 }
 
 # ----------------------------------------------------------------- image -----
 box_have_image() {
+  if [[ ${BOX_CTR[0]} == podman ]]; then
+    # The existence check doubles as the one label inspect the launch needs:
+    # store the labels here, in the main shell, for later readers to inherit.
+    local json
+    json="$(podman image inspect --format '{{json .Config.Labels}}' "$BOX_IMAGE" 2>/dev/null)" || return 1
+    _box_labels_store "$json"
+    return 0
+  fi
   "${BOX_CTR[@]}" image inspect "$BOX_IMAGE" >/dev/null 2>&1
 }
 
 box_remove_images() {
   local ids
+  _BOX_IMAGE_LABELS_SET=0   # the image is going; don't reuse its labels
   if [[ ${BOX_CTR[0]} == podman ]]; then
     ids=$(podman ps -a --format '{{.Names}}' 2>/dev/null |
       grep "^$BOX_NAME_PREFIX-" || true)
@@ -375,6 +417,7 @@ box_remove_images() {
     if box_have_image; then
       echo "==> removing image $BOX_IMAGE" >&2
       podman image rm -f "$BOX_IMAGE" >/dev/null
+      _BOX_IMAGE_LABELS_SET=0   # box_have_image just cached the labels of the gone image
     fi
     podman image prune -f >/dev/null 2>&1 || true
     return 0
@@ -671,6 +714,8 @@ box_build_image() {
     mkdir -p "$(dirname "$(_box_custom_stamp)")"
     _box_dockerfile_custom | cksum >"$(_box_custom_stamp)"
     [[ -z ${BOX_NPM_PKG-} ]] || _box_image_version >"$(_box_version_stamp)"
+    _BOX_IMAGE_LABELS_SET=0   # the image's labels changed; re-read them now,
+    _box_image_labels         # in the main shell, for the readers to inherit
   fi
   return "$rc"
 }
@@ -747,6 +792,7 @@ box_ensure_image() {
   # Not after --rebuild, which just installed the newest. Other builds reuse a
   # cached npm layer, so they can still be behind.
   [[ $rebuild -eq 1 ]] || _box_check_version
+  _box_timing "image ensured"
 }
 
 # ----------------------------------------------------------------- clean -----
@@ -1296,16 +1342,65 @@ box_docker_bridge() {
   echo "==> docker: $sock -> tcp://$addr:$BOX_BRIDGE_PORT (this session only)" >&2
 }
 
+# All the image's labels in one inspect, cached for the launch as key=value
+# lines: a launch reads several (CA, plugins, entry, bind0) and each rootless
+# inspect is a few hundred ms. The cache must be filled in the main shell --
+# box_have_image and box_build_image do that -- because the readers run in
+# $(...) subshells, which inherit it but cannot write it back. Reset after a
+# build or removal changes the image.
+BOX_IMAGE_LABELS=
+_BOX_IMAGE_LABELS_SET=0
+_box_labels_store() {
+  BOX_IMAGE_LABELS="$(printf '%s' "$1" | python3 -c 'import json,sys
+try:
+    d = json.load(sys.stdin) or {}
+except Exception:
+    d = {}
+for k, v in d.items():
+    print(f"{k}={v}")' 2>/dev/null)"
+  _BOX_IMAGE_LABELS_SET=1
+}
+_box_image_labels() {
+  [[ $_BOX_IMAGE_LABELS_SET == 1 ]] && return 0
+  local json
+  if [[ ${BOX_CTR[0]} == podman ]]; then
+    json="$(podman image inspect --format '{{json .Config.Labels}}' "$BOX_IMAGE" 2>/dev/null)"
+  else
+    # Apple's inspect nests the labels deep in the OCI config of each platform
+    # variant (variants[].config.config.Labels), not at any fixed top level, so
+    # find the first labels object wherever it sits rather than guess a path.
+    json="$(container image inspect "$BOX_IMAGE" 2>/dev/null | python3 -c 'import json,sys
+def find(o):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if k.lower() == "labels" and isinstance(v, dict):
+                return {str(a): str(b) for a, b in v.items()}
+        for v in o.values():
+            r = find(v)
+            if r is not None:
+                return r
+    elif isinstance(o, list):
+        for v in o:
+            r = find(v)
+            if r is not None:
+                return r
+    return None
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    d = None
+print(json.dumps(find(d) or {}))')"
+  fi
+  _box_labels_store "$json"
+}
+
 # A label that isn't a number -- the CA stamp. Empty when the image has none.
 _box_image_text_label() {
-  local val
-  if [[ ${BOX_CTR[0]} == podman ]]; then
-    val="$(podman image inspect --format "{{index .Config.Labels \"$1\"}}" "$BOX_IMAGE" 2>/dev/null)"
-    [[ $val != "<no value>" ]] || val=
-  else
-    val="$(container image inspect "$BOX_IMAGE" 2>/dev/null |
-      sed -n "s/.*\"$1\" *: *\"\([^\"]*\)\".*/\1/p" | head -1)"
-  fi
+  _box_image_labels
+  local line val=
+  while IFS= read -r line; do
+    [[ $line == "$1="* ]] && { val="${line#"$1="}"; break; }
+  done <<<"$BOX_IMAGE_LABELS"
   printf '%s' "$val"
 }
 
@@ -1328,12 +1423,7 @@ _box_data_prefix() {
 # A numeric label of the image, from either runtime; 0 when it has none.
 _box_image_label() {
   local val
-  if [[ ${BOX_CTR[0]} == podman ]]; then
-    val="$(podman image inspect --format "{{index .Config.Labels \"$1\"}}" "$BOX_IMAGE")"
-  else
-    val="$(container image inspect "$BOX_IMAGE" |
-      sed -n "s/.*\"$1\" *: *\"\([0-9]*\)\".*/\1/p" | head -1)"
-  fi
+  val="$(_box_image_text_label "$1")"
   [[ $val =~ ^[0-9]+$ ]] || val=0
   printf '%s' "$val"
 }
@@ -1401,7 +1491,9 @@ _box_selinux() {
   [[ ${BOX_CTR[0]} == podman ]] || return 1
   if [[ -z ${BOX_SELINUX-} ]]; then
     BOX_SELINUX=0
-    case "$(podman info --format '{{.Host.Security.SELinuxEnabled}}' 2>/dev/null)" in
+    # Reuses the one info call box_require_runtime made (or makes it now).
+    _box_podman_security
+    case "${BOX_PODMAN_SECURITY##*|}" in
     true) BOX_SELINUX=1 ;;
     "")
       # An older podman without the field: ask the kernel's own tool instead.
@@ -1463,7 +1555,7 @@ BOX_PROXY_SH='mkdir -p /tmp/mitm; cp /ca/*.pem /tmp/mitm/ && [ -f /tmp/mitm/mitm
 PROXY_SH=$BOX_PROXY_SH
 
 _box_proxy_start() {
-  local knob cfg dir script journal_dir name image port url host ip i allow_desc
+  local knob cfg dir script journal_dir name image port url ip allow_desc
   BOX_FAKE_ENV=()
   # On by default: the box's network goes through the proxy unless told
   # otherwise, so a rule or the journal is a config change away rather than a
@@ -1519,6 +1611,7 @@ print(a if isinstance(a, str) else ", ".join(map(str, a or [])))' "$cfg")" || ex
     echo "error: --proxy: could not render $cfg" >&2
     exit 1
   }
+  _box_timing "proxy rendered"
   local fake_env
   fake_env="$(python3 -c 'import json,sys
 c = json.load(open(sys.argv[1]))
@@ -1606,6 +1699,7 @@ print(" ".join(sorted({name for r in c.get("rules") or [] for name in r.get("fak
     _box_proxy_here "$name"
     exit 1
   }
+  _box_timing "proxy started"
 
   if [[ -n ${BOX_FENCE_NET-} ]]; then
     # Fenced: the box is only on the fence network, so it needs the proxy's
@@ -1637,33 +1731,6 @@ print(" ".join(sorted({name for r in c.get("rules") or [] for name in r.get("fak
     url="http://127.0.0.1:$port"
     echo "==> proxy: $url (published here, port $port)" >&2
   fi
-  host="127.0.0.1"
-  # Nothing to probe when fenced: the address is the container's, and neither
-  # the host nor anything else outside that network can dial it.
-  if [[ -n ${BOX_FENCE_NET-} ]]; then
-    BOX_RUN_ARGS+=(--env "BOX_SESSION=$BOX_SESSION" \
-      --env "HTTPS_PROXY=$url" --env "HTTP_PROXY=$url" \
-      --env "https_proxy=$url" --env "http_proxy=$url" \
-      --env "NO_PROXY=127.0.0.1,localhost,169.254.1.3,$(_box_gateway)")
-    return 0
-  fi
-  echo "==> proxy: dialing ${host}:${port}" >&2
-  # With a timeout: bash's /dev/tcp has none, so a dial that gets no answer
-  # looks exactly like a hang. python3 is already needed by box-proxy.
-  local probe='import socket, sys
-try:
-    socket.create_connection((sys.argv[1], int(sys.argv[2])), 1).close()
-except OSError:
-    sys.exit(1)'
-  for ((i = 0; i < 60; i++)); do
-    python3 -c "$probe" "$host" "$port" 2>/dev/null && break
-    sleep 0.2
-  done
-  python3 -c "$probe" "$host" "$port" 2>/dev/null || {
-    echo "error: --proxy: nothing answered on ${host}:${port} after 12s" >&2
-    exit 1
-  }
-
   # The session went to the addon through the config render, not the env: the
   # container's environment would be one more place it could be read from.
   BOX_RUN_ARGS+=(--env "BOX_SESSION=$BOX_SESSION"
@@ -1673,6 +1740,52 @@ except OSError:
     --env "http_proxy=$url"
     --env "NO_PROXY=127.0.0.1,localhost,169.254.1.3,$(_box_gateway)")
   echo "==> proxy: $url, $cfg (allow: ${allow_desc:-none}, session $BOX_SESSION)" >&2
+  _box_timing "proxy ready"
+  # Fenced: the address is the container's, and neither the host nor anything
+  # else outside that network can dial it, so there is nothing to probe.
+  [[ -n ${BOX_FENCE_NET-} ]] && return 0
+  # Unfenced podman: the box boots for a second or more before its first request,
+  # and mitmdump needs a moment to listen. Start the box now and confirm the
+  # proxy comes up in the background, the way a fenced launch already does.
+  _box_proxy_watch "$name" 127.0.0.1 "$port"
+}
+
+# _box_proxy_watch NAME HOST PORT: confirm a published proxy comes up, off the
+# launch's critical path. The box is already starting and needs longer to boot
+# than mitmdump needs to listen, so this only reports a proxy that never answers
+# (or whose container died): it prints its log and stops the box, the way the old
+# synchronous probe did, just after the box started rather than before.
+_box_proxy_watch() {
+  local name=$1 host=$2 port=$3 watcher
+  # With a timeout: bash's /dev/tcp has none, so a dial that gets no answer
+  # looks exactly like a hang. python3 is already needed by box-proxy.
+  local probe='import socket, sys
+try:
+    socket.create_connection((sys.argv[1], int(sys.argv[2])), 1).close()
+except OSError:
+    sys.exit(1)'
+  (
+    for ((i = 0; i < 60; i++)); do
+      python3 -c "$probe" "$host" "$port" 2>/dev/null && exit 0
+      # A container that exited will never answer; don't wait out the full 12s.
+      if [[ ${BOX_CTR[0]} == podman ]]; then
+        status="$(podman inspect --format '{{.State.Status}}' "$name" 2>/dev/null)" || status=
+        [[ $status == running ]] || break
+      fi
+      sleep 0.2
+    done
+    echo "error: --proxy: nothing answered on ${host}:${port}" >&2
+    _box_proxy_here "$name"
+    # The box may not exist yet: this watcher starts before box_run creates it.
+    # Keep trying until it can be stopped, or the launch itself has failed.
+    for ((i = 0; i < 30; i++)); do
+      "${BOX_CTR[@]}" rm -f "$BOX_RUN_NAME" >/dev/null 2>&1 && break
+      sleep 0.5
+    done
+  ) </dev/null &
+  watcher=$!
+  disown "$watcher" 2>/dev/null
+  _box_at_exit "kill $watcher 2>/dev/null"
 }
 
 # What to say when there is no config: the file, and a small one that would
@@ -1833,6 +1946,7 @@ _box_fence_start() {
   fi
   BOX_RUN_ARGS+=(--network "$BOX_FENCE_NET")
   echo "==> fence: $BOX_FENCE_NET (internal); only the proxy is on it too" >&2
+  _box_timing "fence created"
 }
 
 # ------------------------------------------------------------------- gpu -----
@@ -2202,6 +2316,7 @@ box_run_args() {
     fi
   fi
   _box_forward_args
+  _box_timing "run args built"
 }
 
 # Launch the image under whatever runtime the host has. Everything else about
@@ -2217,6 +2332,7 @@ box_run_args() {
 # BOX_ENTRY=1 (set by box_run_args for --ssh under krun) needs box-entry.
 box_run() {
   local args=() info var
+  _box_timing "starting box"
   while [[ $# -gt 0 && $1 != "$BOX_IMAGE" ]]; do
     case $1 in
     --env | -e) args+=("$1" "$(box_env "$2")"); shift 2 ;;

@@ -46,6 +46,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BOX_SECRET = os.path.join(HERE, "box-secret")
@@ -244,8 +245,10 @@ def render_template(template, out_dir, refreshers, ttl):
 
 def write_refresher(path, refreshers):
     """One loop per command, each writing its file atomically so the addon
-    never reads half a token. The script kills its children when it is told to
-    stop, so a launch that ends leaves no sleep and no shell behind."""
+    never reads half a token. The loops sleep first: render just minted fresh
+    values, so an immediate re-fetch would only duplicate that work. The script
+    kills its children when it is told to stop, so a launch that ends leaves no
+    sleep and no shell behind."""
     lines = [
         "#!/bin/sh",
         "# written by box-proxy render; stopped with the launch",
@@ -261,10 +264,10 @@ def write_refresher(path, refreshers):
         lines += [
             "(",
             "  while :; do",
+            f"    sleep {ttl}",
             f"    rm -f {temp} && printf '%s' '{enc}' | base64 -d | /bin/sh >{temp} 2>/dev/null"
             f" && mv {temp} {target} && chmod 600 {target}"
             " || echo 'box-proxy: credential refresh failed; retaining previous value' >&2",
-            f"    sleep {ttl}",
             "  done",
             ") &",
             'pids="$pids $!"',
@@ -306,7 +309,13 @@ def cmd_render(args):
     if refreshers:
         script = os.path.join(args.dir, "refresh.sh")
         write_refresher(script, refreshers)
-    for cmd, target, _ in refreshers:
+
+    # Mint the credentials in parallel: a launch with several {cmd:...} rules
+    # (gcloud, bedrock, gh) used to wait for each in turn, seconds apiece. They
+    # are independent, so the wait is the slowest one, not the sum. The host-side
+    # refresher keeps them current afterwards; this first pass is the fail-fast.
+    def mint(item):
+        cmd, target, _ = item
         temp = target + ".tmp"
         if os.path.exists(temp):
             os.unlink(temp)
@@ -314,8 +323,15 @@ def cmd_render(args):
             f"umask 077; ({cmd}) >{shlex.quote(temp)} && mv {shlex.quote(temp)} {shlex.quote(target)}",
             shell=True, capture_output=True, stdin=subprocess.DEVNULL)
         if p.returncode != 0:
-            sys.exit(f"box-proxy: credential command failed (exit {p.returncode}); check rule commands")
+            return f"box-proxy: credential command failed (exit {p.returncode}); check rule commands"
         os.chmod(target, 0o600)
+        return None
+
+    if refreshers:
+        with ThreadPoolExecutor(max_workers=len(refreshers)) as ex:
+            for err in ex.map(mint, refreshers):
+                if err:
+                    sys.exit(err)
     print(script)
 
 
