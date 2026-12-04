@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Stands in for the kernel's SELinux tool, asked by a podman too old for the
+# SELinux field of `podman info`: answers $FAKE_GETENFORCE, and says nothing
+# when there is no SELinux to report (as the real tool is absent there).
+[[ -z ${FAKE_GETENFORCE-} ]] || echo "$FAKE_GETENFORCE"

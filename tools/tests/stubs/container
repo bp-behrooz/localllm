@@ -11,8 +11,8 @@ case $1 in
 image)
   # The real CLI prints ImageResource objects: the labels sit in the OCI config
   # of each platform variant (variants[].config.config.Labels), not at the top.
-  [[ $2 == inspect ]] && printf '[{"id":"fake","configuration":{"name":"box:latest","descriptor":{"digest":"sha256:fake"}},"variants":[{"platform":{"os":"linux","architecture":"arm64"},"digest":"sha256:fake","size":1,"config":{"architecture":"arm64","os":"linux","config":{"Labels":{"agent-box.entry":"%s","agent-box.ca":"%s","opencode-box.plugins":"%s","agent-box.bind0":"%s"}}}}]}]\n' \
-    "${FAKE_ENTRY:-7}" "${FAKE_CA_STAMP-}" "${FAKE_OC_PLUGINS:-1}" "${FAKE_BIND0-1234}"
+  [[ $2 == inspect ]] && printf '[{"id":"fake","configuration":{"name":"box:latest","descriptor":{"digest":"sha256:fake"}},"variants":[{"platform":{"os":"linux","architecture":"arm64"},"digest":"sha256:fake","size":1,"config":{"architecture":"arm64","os":"linux","config":{"Labels":{"agent-box.entry":"%s","agent-box.ca":"%s","opencode-box.plugins":"%s","agent-box.bind0":"%s","pi-box.packages":"%s"}}}}]}]\n' \
+    "${FAKE_ENTRY:-7}" "${FAKE_CA_STAMP-}" "${FAKE_OC_PLUGINS:-1}" "${FAKE_BIND0-1234}" "${FAKE_PI_PKGS:-1}"
   ;;
 network)
   # create --internal NAME / delete NAME: the call itself is in $FAKE_DIR/calls,

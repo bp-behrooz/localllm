@@ -14,7 +14,10 @@ case $1 in
 build) cp "${!#}/Dockerfile" "$FAKE_DIR/Dockerfile" ;;
 info)
   # One call now asks for both fields; older single-field asks still answer.
+  # FAKE_NO_SELINUX_FIELD fails the combined ask, like a podman too old for
+  # the field.
   if [[ $* == *Rootless* && $* == *SELinuxEnabled* ]]; then
+    [[ -z ${FAKE_NO_SELINUX_FIELD-} ]] || exit 1
     echo "${FAKE_ROOTLESS:-true}|${FAKE_SELINUX:-false}"
   elif [[ $* == *SELinuxEnabled* ]]; then
     echo "${FAKE_SELINUX:-false}"
@@ -29,11 +32,16 @@ network)
   # create/rm are recorded above; no other output needed.
   ;;
 image)
-  # the image exists; with --format, all labels as JSON, or one label by name
+  # the image exists; with --format, all labels as JSON, or one label by name.
+  # FAKE_IMAGE_INSPECT_FAIL makes the inspect itself fail, like a transient
+  # podman error: the label readers must retry, not cache a "no labels".
+  if [[ $2 == inspect && -n ${FAKE_IMAGE_INSPECT_FAIL-} ]]; then
+    exit 1
+  fi
   if [[ $2 == inspect && $* == *--format* ]]; then
     if [[ $* == *'json .Config.Labels'* ]]; then
-      printf '{"agent-box.entry":"%s","agent-box.ca":"%s","opencode-box.plugins":"%s","agent-box.bind0":"%s"}\n' \
-        "${FAKE_ENTRY:-7}" "${FAKE_CA_STAMP-}" "${FAKE_OC_PLUGINS:-1}" "${FAKE_BIND0-1234}"
+      printf '{"agent-box.entry":"%s","agent-box.ca":"%s","opencode-box.plugins":"%s","agent-box.bind0":"%s","pi-box.packages":"%s"}\n' \
+        "${FAKE_ENTRY:-7}" "${FAKE_CA_STAMP-}" "${FAKE_OC_PLUGINS:-1}" "${FAKE_BIND0-1234}" "${FAKE_PI_PKGS:-1}"
     elif [[ $* == *agent-box.ca* ]]; then
       echo "${FAKE_CA_STAMP-}"
     elif [[ $* == *opencode-box.plugins* ]]; then
@@ -46,6 +54,13 @@ image)
   fi
   ;;
 inspect)
+  # A container's state, for the proxy watcher: FAKE_STATE answers it, and
+  # FAKE_INSPECT_FAIL fails the inspect, like a transient podman error.
+  if [[ $* == *State.Status* ]]; then
+    [[ -z ${FAKE_INSPECT_FAIL-} ]] || exit 1
+    echo "${FAKE_STATE:-running}"
+    exit 0
+  fi
   [[ -z ${FAKE_NO_IP-} ]] || exit 0
   python3 - "$FAKE_DIR/proxy.args" "${FAKE_PROXY_IP:-127.0.0.2}" "$@" <<'PY'
 import re, sys
@@ -74,14 +89,19 @@ run)
         addr=127.0.0.1 port=${BASH_REMATCH[1]}
       fi
     done
+    # FAKE_PROXY_LISTEN_DELAY holds the port shut for a moment, for the
+    # watcher that waits out a proxy that is slow to listen.
     nohup python3 -c 'import socket,sys,time
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind((sys.argv[1], int(sys.argv[2]))); s.listen(); time.sleep(300)' "$addr" "$port" </dev/null >/dev/null 2>&1 &
+time.sleep(float(sys.argv[3]))
+s.bind((sys.argv[1], int(sys.argv[2]))); s.listen(); time.sleep(300)' "$addr" "$port" "${FAKE_PROXY_LISTEN_DELAY:-0}" </dev/null >/dev/null 2>&1 &
     echo $! >>"$FAKE_DIR/proxy.pids"
     disown
     exit 0
   fi
   printf '%s\n' "$@" >"$FAKE_DIR/run.args"
+  # a box that stays up a moment, for what the launch starts beside it
+  [[ -z ${FAKE_RUN_SLEEP-} ]] || sleep "$FAKE_RUN_SLEEP"
   ;;
 esac
 exit 0

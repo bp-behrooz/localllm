@@ -394,15 +394,20 @@ box_require_runtime() {
 
 # ----------------------------------------------------------------- image -----
 box_have_image() {
+  local json
   if [[ ${BOX_CTR[0]} == podman ]]; then
     # The existence check doubles as the one label inspect the launch needs:
     # store the labels here, in the main shell, for later readers to inherit.
-    local json
     json="$(podman image inspect --format '{{json .Config.Labels}}' "$BOX_IMAGE" 2>/dev/null)" || return 1
     _box_labels_store "$json"
     return 0
   fi
-  "${BOX_CTR[@]}" image inspect "$BOX_IMAGE" >/dev/null 2>&1
+  # The same for Apple's runtime: its inspect answers existence and labels at
+  # once, so capture it here rather than let every reader's subshell inspect
+  # again and throw the answer away.
+  json="$("${BOX_CTR[@]}" image inspect "$BOX_IMAGE" 2>/dev/null)" || return 1
+  [[ -n $json ]] || return 1
+  _box_labels_store "$(printf '%s' "$json" | _box_container_labels)"
 }
 
 box_remove_images() {
@@ -430,6 +435,7 @@ box_remove_images() {
   if box_have_image; then
     echo "==> removing image $BOX_IMAGE" >&2
     container image delete "$BOX_IMAGE" >/dev/null
+    _BOX_IMAGE_LABELS_SET=0   # box_have_image just cached the labels of the gone image
   fi
   container image prune >/dev/null 2>&1 || true
 }
@@ -714,8 +720,11 @@ box_build_image() {
     mkdir -p "$(dirname "$(_box_custom_stamp)")"
     _box_dockerfile_custom | cksum >"$(_box_custom_stamp)"
     [[ -z ${BOX_NPM_PKG-} ]] || _box_image_version >"$(_box_version_stamp)"
-    _BOX_IMAGE_LABELS_SET=0   # the image's labels changed; re-read them now,
-    _box_image_labels         # in the main shell, for the readers to inherit
+    # the image's labels changed; re-read them now, in the main shell, for the
+    # readers to inherit. A failed read leaves the cache unset and the readers
+    # retry, so don't let it end the launch.
+    _BOX_IMAGE_LABELS_SET=0
+    _box_image_labels || :
   fi
   return "$rc"
 }
@@ -1360,20 +1369,19 @@ for k, v in d.items():
     print(f"{k}={v}")' 2>/dev/null)"
   _BOX_IMAGE_LABELS_SET=1
 }
-_box_image_labels() {
-  [[ $_BOX_IMAGE_LABELS_SET == 1 ]] && return 0
-  local json
-  if [[ ${BOX_CTR[0]} == podman ]]; then
-    json="$(podman image inspect --format '{{json .Config.Labels}}' "$BOX_IMAGE" 2>/dev/null)"
-  else
-    # Apple's inspect nests the labels deep in the OCI config of each platform
-    # variant (variants[].config.config.Labels), not at any fixed top level, so
-    # find the first labels object wherever it sits rather than guess a path.
-    json="$(container image inspect "$BOX_IMAGE" 2>/dev/null | python3 -c 'import json,sys
+# The labels of Apple's runtime's inspect output, as a JSON object: the CLI
+# nests them deep in the OCI config of each platform variant
+# (variants[].config.config.Labels), not at any fixed top level, so find the
+# first labels object wherever it sits rather than guess a path. An empty one
+# is not the answer -- an enclosing config can carry one before the config
+# that holds the labels -- so keep looking past it. Reads the inspect's
+# stdout; prints the labels, {} when the image has none.
+_box_container_labels() {
+  python3 -c 'import json,sys
 def find(o):
     if isinstance(o, dict):
         for k, v in o.items():
-            if k.lower() == "labels" and isinstance(v, dict):
+            if k.lower() == "labels" and isinstance(v, dict) and v:
                 return {str(a): str(b) for a, b in v.items()}
         for v in o.values():
             r = find(v)
@@ -1389,8 +1397,21 @@ try:
     d = json.load(sys.stdin)
 except Exception:
     d = None
-print(json.dumps(find(d) or {}))')"
+print(json.dumps(find(d) or {}))'
+}
+
+# Fills the cache from one inspect; non-zero when the inspect failed or came
+# back empty, leaving the cache unset so the next reader retries instead of
+# inheriting a cached "no labels".
+_box_image_labels() {
+  [[ $_BOX_IMAGE_LABELS_SET == 1 ]] && return 0
+  local json
+  if [[ ${BOX_CTR[0]} == podman ]]; then
+    json="$(podman image inspect --format '{{json .Config.Labels}}' "$BOX_IMAGE" 2>/dev/null)" || return 1
+  else
+    json="$(container image inspect "$BOX_IMAGE" 2>/dev/null | _box_container_labels)" || return 1
   fi
+  [[ -n $json ]] || return 1
   _box_labels_store "$json"
 }
 
@@ -1767,10 +1788,16 @@ except OSError:
   (
     for ((i = 0; i < 60; i++)); do
       python3 -c "$probe" "$host" "$port" 2>/dev/null && exit 0
-      # A container that exited will never answer; don't wait out the full 12s.
+      # Only a container that exited for good will never answer; don't wait
+      # out the full 12s for it. Anything else means keep waiting: `podman
+      # run -d` can return before the state turns running (a krun VM is still
+      # booting), and an inspect can fail transiently while the box starts
+      # beside this watcher -- breaking there would tear down a healthy box.
       if [[ ${BOX_CTR[0]} == podman ]]; then
         status="$(podman inspect --format '{{.State.Status}}' "$name" 2>/dev/null)" || status=
-        [[ $status == running ]] || break
+        case $status in
+        exited | stopped | aborted | completed) break ;;
+        esac
       fi
       sleep 0.2
     done

@@ -61,6 +61,29 @@ load helpers
   [[ $output == *"LABEL agent-box.bind0=$(_box_bind0_stamp)"* ]]
 }
 
+@test "labels: a failed image inspect is retried, not cached as none" {
+  load_lib
+  BOX_CTR=(podman)
+  export FAKE_IMAGE_INSPECT_FAIL=1
+  _box_image_labels || :   # a failed read must not end the launch
+  [[ $_BOX_IMAGE_LABELS_SET == 0 ]]
+  unset FAKE_IMAGE_INSPECT_FAIL
+  _box_image_labels
+  [[ $_BOX_IMAGE_LABELS_SET == 1 && $BOX_IMAGE_LABELS == *"agent-box.entry=7"* ]]
+}
+
+@test "labels: the Mac's existence check warms the cache, looking past empty labels" {
+  as_mac
+  load_lib
+  box_have_image
+  [[ $_BOX_IMAGE_LABELS_SET == 1 && $BOX_IMAGE_LABELS == *"agent-box.entry=7"* ]]
+  # An empty labels object in front of the real one is not the answer.
+  local out
+  out="$(printf '[{"labels":{},"variants":[{"config":{"config":{"Labels":{"agent-box.ca":"stamp"}}}}]}]' |
+    _box_container_labels)"
+  [[ $out == *'"agent-box.ca": "stamp"'* ]]
+}
+
 # Run _box_dockerfile_node_pin's RUN body against a stub launcher on PATH.
 node_pin_run() {
   local body
@@ -908,6 +931,8 @@ print("\n".join(s["packages"]))'
   llm_serve qwen3-coder
   pi_run --shell -c true
   [[ $status -eq 0 ]]
+  # The stub image advertises the packages label: no "predates" rebuild.
+  call_lacks "podman build"
   run_has --env PI_OFFLINE=1
   run_has --env DEEPSEEK_API_KEY
   run_has --env QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY
@@ -934,6 +959,14 @@ PY
   [[ $(pi_packages) == "/opt/pi-packages/node_modules/@dietrichgebert/ponytail
 /opt/pi-packages/node_modules/pi-hide-providers
 npm:something-else" ]]
+}
+
+@test "pi quiet: an image without the packages label rebuilds with them baked in" {
+  llm_serve qwen3-coder
+  FAKE_PI_PKGS=0 pi_run --shell -c true
+  [[ $status -eq 0 && $output == *"predates the baked-in pi packages"* ]]
+  call_has "podman build"
+  grep -qx 'LABEL pi-box.packages=1' "$FAKE_DIR/Dockerfile"
 }
 
 # --------------------------------------------- opencode-box sync -------------
@@ -1462,6 +1495,32 @@ EOF
   [[ $output != *"==> host:"* ]]
 }
 
+@test "proxy: the watcher waits out a slow proxy instead of tearing the box down" {
+  export CL_BOX_RUNTIME=crun
+  proxy_stub
+  echo '{"allow":"all"}' >"$BATS_TEST_TMPDIR/proxy.json"
+  # The port answers a moment late, and podman says "created" meanwhile (a VM
+  # still booting): that is a proxy on its way, not a dead one. The box stays
+  # up (FAKE_RUN_SLEEP) so the watcher lives to see the port answer; the exit
+  # trap's own `rm -f` of the proxy container is normal, so the check is on
+  # the box's name alone.
+  FAKE_PROXY_LISTEN_DELAY=1 FAKE_STATE=created FAKE_RUN_SLEEP=3 \
+    run_box --no-fence --proxy="$BATS_TEST_TMPDIR/proxy.json" --shell -c true
+  [[ $status -eq 0 ]]
+  call_has "State.Status"
+  local box
+  box=$(awk 'p { print; exit } $0 == "--name" { p = 1 }' "$FAKE_DIR/run.args")
+  [[ -n $box ]]
+  call_lacks "rm -f $box"
+  # An inspect that fails outright is the same: keep waiting.
+  FAKE_PROXY_LISTEN_DELAY=1 FAKE_INSPECT_FAIL=1 FAKE_RUN_SLEEP=3 \
+    run_box --no-fence --proxy="$BATS_TEST_TMPDIR/proxy.json" --shell -c true
+  [[ $status -eq 0 ]]
+  box=$(awk 'p { print; exit } $0 == "--name" { p = 1 }' "$FAKE_DIR/run.args")
+  [[ -n $box ]]
+  call_lacks "rm -f $box"
+}
+
 @test "proxy: an SELinux host gets relabelled mounts, and a Mac does not" {
   export CL_BOX_RUNTIME=crun
   proxy_stub
@@ -1487,6 +1546,19 @@ EOF
   [[ $status -eq 0 ]]
   grep -q -- ':/etc/box-proxy:ro$' "$FAKE_DIR/proxy.args"
   run_has "$PWD:$PWD"
+}
+
+@test "runtime: a podman too old for the SELinux field asks the kernel instead" {
+  export CL_BOX_RUNTIME=crun
+  # The combined info ask fails; the launch still gets its rootless answer,
+  # and the kernel's own tool decides whether the mounts get relabelled.
+  FAKE_NO_SELINUX_FIELD=1 FAKE_GETENFORCE=Enforcing run_box --shell -c true
+  [[ $status -eq 0 ]]
+  run_has "$PWD:$PWD:z"
+  # The same fallback with nothing enforcing: no relabelling.
+  FAKE_NO_SELINUX_FIELD=1 run_box --shell -c true
+  [[ $status -eq 0 ]]
+  run_lacks "$PWD:$PWD:z"
 }
 
 @test "proxy: a failed render leaves no rendered secrets behind" {
