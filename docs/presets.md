@@ -9,7 +9,20 @@ All presets run on the
 [radiance](https://codeberg.org/StillDeadcode/radiance) engine, C++/HIP with
 RDNA4 kernels and speculative decoding:
 
-- `qwen3.8-flash-next` (preloaded): Qwen3.8-Flash-Next in IQR-V4 (int8 shared
+- `qwen4-35b` (preloaded): Qwen4-35B-A3B in IQ8R-RTN (data-free RTN int8 with
+  scale search, Hadamard-rotated; 54.19 GiB incl. the bf16 vision tower and the
+  19.07 GiB PLE n-gram table) with RadixArk's DFlash2 block-diffusion drafter
+  merged into the one container (`qwen4-35b-a3b-iq8r-df2.rad`). The same
+  `qwen4exp` architecture as Flash-Next, but the weights fit both 32 GB cards
+  without a host pool. 16 sequences on the `i8` KV pool and 32 checkpoint slots
+  in pinned host memory (the card's two-R9700 serve), at 512K context rather
+  than the card's 200K: it's trained up to 1M, and only 10 of the 40 layers
+  keep full-attention KV (~10 KiB a token at i8), so a full-length sequence is
+  ~5 GiB across the pair, ~2.8 GiB a card beside ~17.5 GiB of weights. The
+  repo is named `-rtn` after the recipe while the file is `-df2` after the
+  drafter merge, so the preset names it with `RAD_REPO`. Needs Radiance 2.5.0,
+  which added the model.
+- `qwen3.8-flash-next`: Qwen3.8-Flash-Next in IQR-V4 (int8 shared
   path, IQ4R-V4 routed experts, vocabulary-weighted head; 113.3 GiB), 256K
   context. The experts that don't fit VRAM stream from a pinned host pool
   (`--host-pool-mib 24576` total across both GPUs, so 12 GiB per card), and idle
@@ -90,7 +103,7 @@ sudo pacman -S podman crun
 sudo ./setup.sh
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
   podman pull docker.io/stilldeadcode/radiance@sha256:8d34f9aeff9848da8b3bb7a0f5bccc69293bb238c43f9aca82286343834ce30d)
-sudo ./setup.sh download qwen3.8-flash-next qwen3.8-radiance gemma4-heretic   # 114 + 29 + 20 GiB
+sudo ./setup.sh download qwen4-35b qwen3.8-flash-next qwen3.8-radiance gemma4-heretic   # 54 + 114 + 29 + 20 GiB
 sudo systemctl restart localllm
 ```
 

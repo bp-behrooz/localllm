@@ -29,6 +29,9 @@ is_radiance inkling-2-mini || fail "inkling-2-mini radiance preset not detected"
 [[ $RAD == inkling-2-mini-iq4r-v4.rad && $RAD_REPO == StillDeadcode/inkling-2-mini-iq4r-v4 ]] || fail "wrong inkling RAD/RAD_REPO: $RAD / $RAD_REPO"
 is_radiance flint || fail "flint radiance preset not detected"
 [[ $RAD == flint-iq8r.rad && $RAD_REPO == StillDeadcode/flint-iq8r ]] || fail "wrong flint RAD/RAD_REPO: $RAD / $RAD_REPO"
+is_radiance qwen4-35b || fail "qwen4-35b radiance preset not detected"
+[[ $RAD == qwen4-35b-a3b-iq8r-df2.rad ]] || fail "wrong qwen4 RAD: $RAD"
+[[ $RAD_REPO == StillDeadcode/qwen4-35b-a3b-iq8r-rtn ]] || fail "wrong qwen4 RAD_REPO: $RAD_REPO"
 
 PRESET+=(
   [g]="1|org/x-GGUF:Q4_K_M|-c 4096"

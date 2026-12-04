@@ -29,6 +29,14 @@ declare -A PRESET=(
   [gemma4-heretic]="2|cmd|RAD_REPO=keptn/gemma4-31b-heretic-ara-a4 MAXLEN=262144 /opt/localllm/serve-radiance.sh gemma4-31b-heretic-ara-a4.rad --max-num-seqs 8 --kv-cache-dtype i8 --vision-tower-placement ram --num-speculative-tokens 3 --max-num-batched-tokens 2048 --temp 1.0 --top-p 0.95 --top-k 64"
   [nanbeige4.3]="2|cmd|RAD_REPO=- MAXLEN=262144 /opt/localllm/serve-radiance.sh nanbeige4.3-33b-iq8r.rad --max-num-seqs 8 --kv-cache-dtype i8 --temp 0.6 --top-p 0.95"
   [nanbeige4.3-int4]="2|cmd|RAD_REPO=- MAXLEN=262144 /opt/localllm/serve-radiance.sh nanbeige4.3-33b-int4.rad --max-num-seqs 8 --kv-cache-dtype i8 --temp 0.6 --top-p 0.95"
+  # Qwen4-35B-A3B in IQ8R-RTN with RadixArk's DFlash2 drafter merged in
+  # (54.19 GiB incl. vision and the 19 GiB PLE n-gram table); the card's
+  # two-R9700 serve: 16 sequences on i8 KV, 32 checkpoint slots. 512K context
+  # (trained to 1M), not the card's 200K: only 10 of the 40 layers keep
+  # full-attn KV, ~10 KiB a token at i8, so a full sequence is ~2.8 GiB a card
+  # beside ~17.5 GiB of weights. Needs Radiance 2.5.0. The repo is named -rtn
+  # after the recipe, the file -df2 after the merge, hence RAD_REPO.
+  [qwen4-35b]="2|cmd|RAD_REPO=StillDeadcode/qwen4-35b-a3b-iq8r-rtn MAXLEN=524288 /opt/localllm/serve-radiance.sh qwen4-35b-a3b-iq8r-df2.rad --max-num-seqs 16 --kv-cache-dtype i8 --checkpoint-slots 32"
   # ngram-placement disk: the 47.7 GiB n-gram table streams rows from the
   # .rad instead of a locked RAM copy auto would make (on top of the host
   # pool). ~48 GiB of RAM back for a few percent of speed on a local NVMe.
@@ -55,7 +63,7 @@ declare -A PRESET=(
 )
 
 # preloaded by the pool at startup (space-separated preset names)
-PRELOAD="qwen3.8-flash-next"
+PRELOAD="qwen4-35b"
 
 usage() {
   echo "usage: $0                     apply config (all presets served on demand)"
