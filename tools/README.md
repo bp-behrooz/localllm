@@ -105,9 +105,10 @@ provider that `ocr` prefers over any environment, reviewing with
 
 Both boxes also pass through cloud keys. `DEEPSEEK_API_KEY` reaches pi's and
 OpenCode's built-in DeepSeek providers; `QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY`
-reaches pi's built-in Qwen Token Plan provider and the `qwencloud` provider
-opencode-box seeds for the Qwen Token Plan endpoint (no models.dev entry),
-listing the chat models the endpoint serves.
+reaches pi's built-in Qwen Token Plan provider and opencode-box's
+`alibaba-token-plan` provider (the models.dev entry for the same endpoint),
+listing the chat models the endpoint serves. Because OpenCode knows that
+provider, it also supplies their context and output limits itself.
 
 ## Docker and ssh
 

@@ -56,8 +56,8 @@
 #   OPENCODE_API_KEY    OpenCode Go key; use the proxy rule's fake_env to mask it
 #   DEEPSEEK_API_KEY    DeepSeek key; OpenCode's built-in DeepSeek provider uses it
 #   QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY  Qwen Token Plan Individual key; the box
-#                       seeds a "qwencloud" OpenAI-compatible provider and lists
-#                       its models
+#                       configures models.dev's "alibaba-token-plan" provider
+#                       (or its China twin) and lists its models
 #   QWENCLOUD_BASE_URL  qwencloud endpoint override (default: the international
 #                       token-plan.maas.qwencloudapi.com one)
 #   OC_BOX_SEARCH       1 to enable web search (same as --search)
@@ -226,7 +226,7 @@ ensure_settings() {
   # blocklist from OC_BOX_HIDE. Web search needs no config at all — 2.0 reads
   # TAVILY_API_KEY itself, which --search passes in.
   mkdir -p "$(dirname "$(config_path)")"
-  OC_CONFIG="$(config_path)" OC_BOX_HIDE="${OC_BOX_HIDE-opencode}" OC_PONYTAIL="$OC_PONYTAIL" \
+  OC_CONFIG="$(config_path)" OC_STATE="$(state_path)" OC_BOX_HIDE="${OC_BOX_HIDE-opencode}" OC_PONYTAIL="$OC_PONYTAIL" \
     OC_BOX_SEARCH="$(box_knob SEARCH)" OC_SYNC="$SYNC" \
     OC_QWEN_CACHE="$OC_BOX_HOME/.local/state/opencode/qwencloud-models.json" python3 - <<'PYEOF'
 import json, os, sys, time, urllib.request
@@ -246,16 +246,35 @@ opts = ((cfg.get("provider") or {}).get("localllm") or {}).get("options")
 if opts is not None:
     opts["apiKey"] = "{env:LOCAL_LLM_API_KEY}"
 
-# Qwen Token Plan has no models.dev entry, and a custom provider gets no models
-# without one. List what the endpoint serves; keep hand-added fields and models.
-qwen = cfg.setdefault("provider", {}).setdefault("qwencloud", {})
-qwen.setdefault("npm", "@ai-sdk/openai-compatible")
-qwen.setdefault("name", "qwencloud")
+# Qwen Token Plan is models.dev's "alibaba-token-plan" provider (its China
+# endpoint is "alibaba-token-plan-cn"). Using that provider id lets OpenCode
+# supply the model metadata itself, including the context and output windows
+# the compatible /models response leaves out. The endpoint is still listed so
+# models newer than OpenCode's bundled catalog remain selectable.
 qbase = os.environ.get("QWENCLOUD_BASE_URL",
                        "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1").rstrip("/")
+qprovider = "alibaba-token-plan-cn" if "qianwenaiapi.com" in qbase else "alibaba-token-plan"
+providers = cfg.setdefault("provider", {})
+old = providers.pop("qwencloud", None)
+qwen = providers.setdefault(qprovider, {})
+if isinstance(old, dict):
+    # Migrate hand-added options and models. Drop the old limits: they were
+    # often a blanket 256K, and a config limit overrides models.dev's real one.
+    for key, value in (old.get("options") or {}).items():
+        qwen.setdefault("options", {}).setdefault(key, value)
+    for mid, entry in (old.get("models") or {}).items():
+        dest = qwen.setdefault("models", {}).setdefault(mid, {})
+        if isinstance(entry, dict):
+            for key, value in entry.items():
+                if key != "limit":
+                    dest.setdefault(key, value)
+qwen.setdefault("name", "Qwen Token Plan")
 qopts = qwen.setdefault("options", {})
 qopts["baseURL"] = qbase
 qopts["apiKey"] = "{env:QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY}"
+if isinstance(cfg.get("model"), str) and cfg["model"].startswith("qwencloud/"):
+    cfg["model"] = qprovider + cfg["model"][len("qwencloud"):]
+
 qkey = os.environ.get("QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY")
 if qkey:
     # The listing changes rarely, and fetching it on every launch added a network
@@ -299,6 +318,36 @@ if qkey:
             mid = item.get("id", "")
             if mid and not any(x in mid.lower() for x in nonchat):
                 mods.setdefault(mid, {})
+
+# Carry the old provider id over in OpenCode's state, so a sync does not leave
+# the box starting on a model that no longer exists.
+def migrate_state(path, old, new):
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return
+    if not isinstance(state, dict):
+        return
+    changed = False
+    for key in ("recent", "favorite"):
+        if isinstance(state.get(key), list):
+            for entry in state[key]:
+                if isinstance(entry, dict) and entry.get("providerID") == old:
+                    entry["providerID"] = new
+                    changed = True
+    for key in ("variant", "speed"):
+        if isinstance(state.get(key), dict):
+            moved = {}
+            for name, value in state[key].items():
+                if name.startswith(old + "/"):
+                    name = new + name[len(old):]
+                    changed = True
+                moved[name] = value
+            state[key] = moved
+    if changed:
+        path.write_text(json.dumps(state, indent=2) + "\n")
+
+migrate_state(Path(os.environ["OC_STATE"]), "qwencloud", qprovider)
 
 cfg["permission"] = "allow"
 hide = [p.strip() for p in os.environ["OC_BOX_HIDE"].split(",") if p.strip()]

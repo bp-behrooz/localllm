@@ -1164,7 +1164,7 @@ print(json.dumps(json.load(open(os.path.join(os.environ["OC_BOX_HOME"],
   ".config/opencode/opencode.json"))).get("websearch")))'
 }
 
-@test "opencode config: seeds the qwencloud provider and its chat models" {
+@test "opencode config: uses models.dev's Alibaba Token Plan provider" {
   llm_serve qwen3-coder
   mkdir -p "$BATS_TEST_TMPDIR/qwen"
   printf '%s' '{"data":[{"id":"qwen4-max"},{"id":"qwen3.8-max"},{"id":"qwen-image-3.0-pro"}]}' \
@@ -1174,14 +1174,64 @@ print(json.dumps(json.load(open(os.path.join(os.environ["OC_BOX_HOME"],
   [[ $status -eq 0 ]]
   python3 - "$OC_BOX_HOME/.config/opencode/opencode.json" "$BATS_TEST_TMPDIR" <<'PY'
 import json, sys
-p = json.load(open(sys.argv[1]))["provider"]["qwencloud"]
+providers = json.load(open(sys.argv[1]))["provider"]
+assert "qwencloud" not in providers, providers
+p = providers["alibaba-token-plan"]
 assert p["options"]["baseURL"] == "file://" + sys.argv[2] + "/qwen", p
 assert p["options"]["apiKey"] == "{env:QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY}", p
 assert {"qwen4-max", "qwen3.8-max"} <= set(p["models"]), p["models"]
 assert "qwen-image-3.0-pro" not in p["models"], p["models"]
+# No limit in the config: models.dev's entry supplies the real one.
+assert p["models"]["qwen4-max"] == {}, p["models"]
 PY
   run_has --env DEEPSEEK_API_KEY
   run_has --env QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY
+}
+
+@test "opencode config: migrates qwencloud to Alibaba Token Plan" {
+  llm_serve qwen3-coder
+  mkdir -p "$BATS_TEST_TMPDIR/qwen"
+  printf '%s' '{"data":[{"id":"deepseek-v4.1-flash"}]}' >"$BATS_TEST_TMPDIR/qwen/models"
+  mkdir -p "$BATS_TEST_TMPDIR/oc-home/.config/opencode" \
+    "$BATS_TEST_TMPDIR/oc-home/.local/state/opencode"
+  cat >"$BATS_TEST_TMPDIR/oc-home/.config/opencode/opencode.json" <<'EOF'
+{"model":"qwencloud/deepseek-v4.1-flash",
+ "provider":{"qwencloud":{"npm":"@ai-sdk/openai-compatible","name":"qwencloud",
+ "options":{"baseURL":"https://old.example/v1","apiKey":"old","keep":"yes"},
+ "models":{"deepseek-v4.1-flash":{"limit":{"context":262144,"output":32768},"keep":"yes"},
+           "hand-added":{}}}}}
+EOF
+  cat >"$BATS_TEST_TMPDIR/oc-home/.local/state/opencode/model.json" <<'EOF'
+{"recent":[{"providerID":"qwencloud","modelID":"deepseek-v4.1-flash"},
+           {"providerID":"local","modelID":"x"}],
+ "favorite":[{"providerID":"qwencloud","modelID":"qwen4-max"}],
+ "variant":{"qwencloud/deepseek-v4.1-flash":"max","other/model":"x"},
+ "speed":{"qwencloud/qwen4-max":"fast"}}
+EOF
+  QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY=test QWENCLOUD_BASE_URL="file://$BATS_TEST_TMPDIR/qwen" \
+    oc_run --shell -c true
+  [[ $status -eq 0 ]]
+  python3 - "$OC_BOX_HOME" "$BATS_TEST_TMPDIR" <<'PY'
+import json, os, sys
+home, tmp = sys.argv[1], sys.argv[2]
+providers = json.load(open(os.path.join(home, ".config/opencode/opencode.json")))["provider"]
+assert "qwencloud" not in providers, providers
+p = providers["alibaba-token-plan"]
+assert p["name"] == "Qwen Token Plan", p
+assert p["options"] == {"baseURL": "file://" + tmp + "/qwen", "keep": "yes",
+                        "apiKey": "{env:QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY}"}, p
+assert p["models"]["deepseek-v4.1-flash"] == {"keep": "yes"}, p["models"]
+assert p["models"]["hand-added"] == {}, p["models"]
+cfg = json.load(open(os.path.join(home, ".config/opencode/opencode.json")))
+assert cfg["model"] == "alibaba-token-plan/deepseek-v4.1-flash", cfg["model"]
+state = json.load(open(os.path.join(home, ".local/state/opencode/model.json")))
+assert state["recent"][0]["providerID"] == "alibaba-token-plan", state
+assert state["favorite"][0]["providerID"] == "alibaba-token-plan", state
+assert state["recent"][1]["providerID"] == "local", state
+assert state["variant"] == {"alibaba-token-plan/deepseek-v4.1-flash": "max",
+                            "other/model": "x"}, state
+assert state["speed"] == {"alibaba-token-plan/qwen4-max": "fast"}, state
+PY
 }
 
 @test "opencode search: --search names the provider, so 2.0 never asks" {
