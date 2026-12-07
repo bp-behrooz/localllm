@@ -1034,8 +1034,10 @@ _box_host_port_map() {
     for p in "${BOX_HOST_PORTS[@]}"; do
       socat "UNIX-LISTEN:$BOX_RELAY_SOCKS/$p.sock,fork,mode=600,unlink-early" \
         "TCP:127.0.0.1:$p" 2> >(_box_socat_to) &
-      # -9: SIGTERM makes socat log "exiting on signal 15" over the agent's last words
+      # -9: SIGTERM makes socat log "exiting on signal 15" over the agent's last
+      # words. disown, or bash reports the kill ("line N: PID Killed socat ...").
       _box_at_exit "kill -9 $! 2>/dev/null"
+      disown $!
       BOX_HOST_MAP+=("$p:$((24100 + i))")
       BOX_RELAY_SPECS+=("$((24100 + i))=unix:/run/box-relay/$p.sock")
       i=$((i + 1))
@@ -1307,8 +1309,10 @@ _box_bridge() {
     _box_free_port 127.0.0.1
     BOX_BRIDGE_PORT=$BOX_FREE_PORT
     socat "TCP-LISTEN:$BOX_BRIDGE_PORT,bind=127.0.0.1,reuseaddr,fork" "UNIX-CONNECT:$sock" 2> >(_box_socat_to) &
-    # -9: SIGTERM makes socat log "exiting on signal 15" over the agent's last words
+    # -9: SIGTERM makes socat log "exiting on signal 15" over the agent's last
+    # words. disown, or bash reports the kill ("line N: PID Killed socat ...").
     _box_at_exit "kill -9 $! 2>/dev/null"
+    disown $!
     BOX_PASTA_FWD+=("$BOX_BRIDGE_PORT")
   else
     _box_free_port "$(_box_gateway)"
