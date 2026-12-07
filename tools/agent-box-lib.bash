@@ -1516,7 +1516,7 @@ _box_data_volumes() {
     if [[ ${BOX_CTR[0]} == container ]] && ! container volume inspect "$name" >/dev/null 2>&1; then
       container volume create "$name" >/dev/null
     fi
-    BOX_RUN_ARGS+=(--volume "$name:$p")
+    BOX_RUN_ARGS+=(--volume "$(_box_vol "$name" "$p")")
     n=$((n + 1))
   done < <(_box_volume_paths)
   echo "==> data: $n volume(s), ${prefix}*" >&2
@@ -1556,7 +1556,7 @@ _box_dind_args() {
   # launch has its own proxy address, so it goes in the box's own /tmp rather
   # than under /root, which all of this agent's boxes share. A `docker login`
   # lasts the session.
-  BOX_RUN_ARGS+=(--cap-add ALL --volume "$name:/var/lib/docker"
+  BOX_RUN_ARGS+=(--cap-add ALL --volume "$(_box_vol "$name" /var/lib/docker)"
     --env "BOX_DIND=$mode"
     --env "BOX_DIND_SH=$(gzip -9nc <"$BOX_LIB_DIR/box-dind.sh" | base64 | tr -d '\n')"
     --env DOCKER_CONFIG=/tmp/docker-dind)
@@ -1568,7 +1568,9 @@ _box_dind_args() {
 # unreadable inside the container -- container_t cannot open user_home_t -- and
 # the box sees an empty directory rather than a permission error, because the
 # shell's glob simply does not match. So podman needs a relabel option on every
-# host path. :z gives one shared label (a project, a home, a journal several
+# host path, and on every named volume too: one can end up with a single box's
+# private label, which locks every later box out of it, root included. :z gives
+# one shared label (a project, a home, a journal several
 # containers may read); :Z claims the path exclusively, for the per-launch proxy
 # directory nothing else reads. Apple's container takes neither and has no
 # SELinux to want them, so both stay out of its argv.

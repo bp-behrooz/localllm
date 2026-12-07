@@ -2251,6 +2251,15 @@ dind_args() {
   grep -qx -- 'agentbox-default-.*-var-lib-postgresql:/var/lib/postgresql' <<<"$args"
 }
 
+@test "dind: under SELinux the named volumes get the shared label" {
+  printf 'VOLUME /var/lib/postgresql\n' >"$HOME/.box.default.dockerfile"
+  export FAKE_ENTRY=9 FAKE_SELINUX=true
+  local args
+  args="$(dind_args)"
+  grep -qx -- 'agentbox-default-.*-var-lib-docker:/var/lib/docker:z' <<<"$args"
+  grep -qx -- 'agentbox-default-.*-var-lib-postgresql:/var/lib/postgresql:z' <<<"$args"
+}
+
 @test "dind: box-dind.sh points containers at the proxy, and drops it when off" {
   local f="$BATS_TEST_TMPDIR/f.sh"
   sed -n '/^proxies() {/,/^}/p' "$TOOLS/box-dind.sh" >"$f"
