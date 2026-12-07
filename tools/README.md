@@ -33,7 +33,7 @@ Three tiers, and everything here follows one of them:
   their homes (`~/.claude-box`, `~/.pi-box`, ...), their env knobs
   (`CL_BOX_*`, `PI_BOX_*`, ...), their image labels (`opencode-box.plugins`).
 - `box-*` — shared machinery: `box-proxy`, `box-secret`, `box-gh-token`,
-  `box-bind0.so`, the `box_*` functions in `agent-box-lib.bash`, and the
+  `box-bind0.so`, `box-dind.sh`, the `box_*` functions in `agent-box-lib.bash`, and the
   `~/.box.<profile>.env` / `.dockerfile` / `.proxy.json` / `.up` / `.down`
   config files (dots separate the profile name from the file kind).
 - `agent-box` — the family as a whole: the lib's filename, the XDG dirs
@@ -56,7 +56,7 @@ sudo pacman -S podman crun krun socat
 grep -q "^$USER:" /etc/subuid ||
   sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$USER"
 podman system migrate                         # only if podman ran before that
-systemctl --user enable --now podman.socket   # only for --docker
+systemctl --user enable --now podman.socket   # only for --docker=host
 ```
 
 **Linux (Fedora/RHEL):** `sudo dnf install podman crun krun socat`, then the
@@ -65,7 +65,7 @@ unreadable inside the box -- `container_t` cannot open `user_home_t`, and the
 box sees an empty directory rather than an error -- so the lib adds `:z` to
 every host path it mounts, and `:Z` to the per-launch proxy directory. The first
 launch relabels `$PWD` and the box's home, which takes a moment on a large tree.
-`--ssh` and `--docker` mount sockets, whose types are their own and are not
+`--ssh` and `--docker=host` mount sockets, whose types are their own and are not
 relabelled: expect to need a policy for them on such a host.
 
 podman must be rootless, so what the agent writes stays owned by you; the
@@ -112,11 +112,28 @@ provider, it also supplies their context and output limits itself.
 
 ## Docker and ssh
 
-`--docker` lets the agent use the host's Docker (podman's API on Linux, so no
-BuildKit: `buildx` and `RUN --mount` don't work; point `*_BOX_DOCKER_SOCK` at a
-real Docker socket if you need them). `--ssh` forwards your ssh-agent. `--gh`
+`--docker` gives the box a Docker engine of its own, the way Docker's sbx
+sandboxes do: dockerd runs inside the box's VM, and nothing the agent starts
+reaches your host's engine. The box gets every capability for that (they stop
+at the VM's kernel), so it needs a VM: a Mac or krun, not crun or WSL2. Images
+are kept in a volume per profile and project, which `--clean-data` deletes
+with the rest. Containers and builds get the box's proxy settings, but an
+image doesn't trust the proxy's CA unless you add it (it's at
+`/usr/local/share/ca-certificates/box-proxy.crt` in the box). Unlike
+`--docker=host`, it works with `--fence`.
+
+`--docker=host` lets the agent use the host's Docker instead (podman's API on
+Linux, so no BuildKit: `buildx` and `RUN --mount` don't work; point
+`*_BOX_DOCKER_SOCK` at a real Docker socket if you need them). Whatever that
+engine can reach, the agent can too. `--ssh` forwards your ssh-agent. `--gh`
 passes the repo's token from `box-gh-token set`; `--gh=host` passes your own
 `gh auth token` for that run only.
+
+- **Mac:** Docker's usual bridge networking.
+- **krun:** the VM has no real network card (libkrun opens its sockets on the
+  host side) and its kernel lacks a match Docker's NAT rules need, so dockerd
+  runs without iptables. If a bridged container can't reach anything, use
+  `--network host` (and `docker build --network host`). Untested so far.
 
 A Unix socket can't cross a VM boundary, so under krun and on a Mac `socat`
 serves each one on a free port (24100-24199) for the session, forwarded to
@@ -247,7 +264,7 @@ launch killed with `kill -9` skips `.down`, leaving PgBouncer and its config
 behind. Hiding the password doesn't limit what the connection can do, so give
 it a read-only role.
 
-On a Mac, `--docker` used to reach the Mac through a pf rule that gave every
+On a Mac, `--docker=host` (then plain `--docker`) used to reach the Mac through a pf rule that gave every
 box all of the Mac's loopback until a reboot. While one set up this boot is
 still loaded, every launch offers to take it down (sudo) and won't start
 without an answer. Taking it down restarts the container system, which stops
@@ -308,7 +325,8 @@ does not (it writes to `/usr`).
 | `*_BOX_HOME` | the box's home on the host |
 | `*_BOX_VERSION` | npm version of the agent (not agy-box; `--rebuild` updates it) |
 | `*_BOX_CPUS`, `*_BOX_MEMORY` | VM size (default 4 / 4G; krun wants `M` or `G`) |
-| `*_BOX_SSH`, `*_BOX_DOCKER`, `*_BOX_SEARCH`, `*_BOX_PROFILE` | same as the flags |
+| `*_BOX_SSH`, `*_BOX_SEARCH`, `*_BOX_PROFILE` | same as the flags |
+| `*_BOX_DOCKER` | `1` is `--docker`, `host` is `--docker=host` |
 | `*_BOX_HOST_PORT` | same as `--host-port` |
 | `*_BOX_PROXY` | same as `--proxy` (a config path, or `1` for `~/.box.<profile>.proxy.json`); `0` is `--no-proxy` |
 | `*_BOX_FENCE` | follows the proxy by default; `1` forces fencing, `0` is `--no-fence` |
@@ -398,7 +416,7 @@ To change the shared base for everyone, edit `box_dockerfile_base` in
 
 ## Flags
 
-Shared: `--rebuild`, `--build-only`, `--ssh`, `--gh[=host]`, `--docker`,
+Shared: `--rebuild`, `--build-only`, `--ssh`, `--gh[=host]`, `--docker[=host]`,
 `--host-port <port>`, `--proxy[=PATH]`, `--no-proxy`, `--fence`, `--no-fence`,
 `--gpu[=NODES]`,
 `--search`, `--profile NAME`, `--clean`,

@@ -103,7 +103,7 @@ _box_ports() {
 
 # ----------------------------------------------------------------- flags -----
 # Parses common flags shared by all boxes:
-#   --rebuild, --build-only, --clean, --clean-all, --clean-data, --ssh, --gh[=host], --docker, --search,
+#   --rebuild, --build-only, --clean, --clean-all, --clean-data, --ssh, --gh[=host], --docker[=host], --search,
 #   --host-port <port>, --proxy[=PATH], --no-proxy, --fence, --no-fence,
 #   --gpu[=NODES], --profile[=NAME], --shell
 # plus (--sync, --sync-only) when BOX_CAN_SYNC=1. A --clean flag on its own is
@@ -158,6 +158,10 @@ box_parse_args() {
       ;;
     --docker)
       printf -v "${BOX_ENV_PREFIX}_DOCKER" '%s' 1
+      shift
+      ;;
+    --docker=host)
+      printf -v "${BOX_ENV_PREFIX}_DOCKER" '%s' host
       shift
       ;;
     --host-port)
@@ -258,6 +262,13 @@ box_parse_args() {
       exit 1
     }
   done
+
+  # 1 is the box's own engine, host the host's.
+  val="$(box_knob DOCKER 0)"
+  [[ $val == [01] || $val == host ]] || {
+    echo "error: ${BOX_ENV_PREFIX}_DOCKER '$val': use 1 (the box's own engine) or host" >&2
+    exit 1
+  }
 
   # The flag wins over ${BOX_ENV_PREFIX}_HOST_PORT (same syntax).
   if [[ -z ${BOX_HOST_PORTS[*]-} ]]; then
@@ -496,6 +507,14 @@ _box_dockerfile_ca() {
 
 # The base every box shares. Written from a quoted heredoc, so it lands in the
 # Dockerfile verbatim — no doubled backslashes, no escaped $(...).
+#
+# Its comments land in the Dockerfile too, which Apple caps (see
+# box_build_image), so the longer story of box-entry's --docker part is here:
+# with BOX_DIND set, it unpacks box-dind.sh from BOX_DIND_SH (gzip'd, base64)
+# into /tmp and starts the engine before the hooks, so they can use it too.
+# The host hands the script over at launch rather than baking it in, to keep
+# the image small. It then stays around like it does for exit hooks, and stops
+# the engine after them.
 box_dockerfile_base() {
   cat <<'EOF'
 # fully qualified: podman won't guess a registry for a short name
@@ -546,6 +565,7 @@ ENV PATH=/root/.local/share/mise/shims:$PATH
 # Apple's container doesn't, and hands over a fresh ext4 with only
 # lost+found). A failing hook stops the box:
 # an agent without the services it expects is worse than an error.
+# --docker starts the box's own Docker engine first (box-dind.sh).
 # Then run the hooks in /etc/box-entry.d (a profile's Dockerfile can start
 # services there) and hand over. With hooks in
 # /etc/box-exit.d it stays around instead, and runs them once the agent exits,
@@ -570,16 +590,21 @@ RUN mkdir -p /etc/box-entry.d /etc/box-exit.d \
       '  [ -z "$(ls -A "$p" 2>/dev/null | grep -vx lost+found)" ] || continue' \
       '  cp -a "$s/." "$p/" && chown "$(stat -c %u:%g "$s")" "$p" && chmod "$(stat -c %a "$s")" "$p"' \
       'done </etc/box-volumes; fi' \
+      'if [ -n "$BOX_DIND" ]; then' \
+      '  printf %s "$BOX_DIND_SH" | base64 -d | gzip -d >/tmp/box-dind && unset BOX_DIND_SH && sh /tmp/box-dind start ||' \
+      '    { echo "box-entry: dockerd failed; not starting the agent" >&2; exit 1; }' \
+      'fi' \
       'for f in /etc/box-entry.d/*; do' \
       '  [ -x "$f" ] || continue' \
       '  "$f" || { echo "box-entry: $f failed; not starting the agent" >&2; exit 1; }' \
       'done' \
-      '[ -n "$(ls /etc/box-exit.d)" ] || exec "$@"' \
+      '[ -n "$BOX_DIND$(ls /etc/box-exit.d)" ] || exec "$@"' \
       '"$@"; rc=$?' \
       'for f in /etc/box-exit.d/*; do [ -x "$f" ] && "$f"; done' \
+      '[ -z "$BOX_DIND" ] || sh /tmp/box-dind stop' \
       'exit $rc' >/usr/local/bin/box-entry \
  && chmod +x /usr/local/bin/box-entry
-LABEL agent-box.entry=8
+LABEL agent-box.entry=9
 
 EOF
   _box_dockerfile_bind0
@@ -1294,14 +1319,14 @@ _box_bridge() {
 
 # ---------------------------------------------------------------- docker -----
 box_docker_bridge() {
-  # Expose the host's Docker to the box. A Unix socket can't be bind-mounted
+  # --docker=host: expose the host's Docker to the box. A Unix socket can't be bind-mounted
   # into a VM, so on a Mac and under krun socat serves it on a TCP port (see
   # _box_bridge). Under podman's crun the socket mounts straight in.
   #
   # NOTE: whatever the daemon can reach on the host (colima: its mount list), the
   # agent can reach through docker.
   BOX_DOCKER_ENV=()
-  [[ "$(box_knob DOCKER 0)" == "1" ]] || return 0
+  [[ "$(box_knob DOCKER 0)" == host ]] || return 0
   local sock
 
   if [[ ${BOX_CTR[0]} == podman ]]; then
@@ -1459,6 +1484,8 @@ _box_data_lock() {
   mkdir -p "$(dirname "$dir")"
   if ! mkdir "$dir" 2>/dev/null; then
     pid="$(cat "$dir/pid" 2>/dev/null || true)"
+    # Already ours: --docker's volume and the VOLUME ones share the lock.
+    [[ $pid != "$$" ]] || return 0
     if [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null; then
       echo "error: another box (pid $pid) is using $1-* (same profile and project)" >&2
       exit 1
@@ -1493,6 +1520,47 @@ _box_data_volumes() {
     n=$((n + 1))
   done < <(_box_volume_paths)
   echo "==> data: $n volume(s), ${prefix}*" >&2
+}
+
+# ------------------------------------------------------------------ dind -----
+# --docker gives the box a Docker engine of its own, the way Docker's sbx
+# sandboxes do: dockerd runs in the box's VM as its root (box-dind.sh), and
+# nothing the agent starts reaches the host's engine, unlike --docker=host.
+# The VM is what makes that safe: the box gets every capability, and they stop
+# at the VM's kernel. Under crun they would be root on this host, so --docker
+# wants a VM (a Mac, or krun). Images live in a volume, one per profile and
+# project like the VOLUME ones, so --clean-data deletes it too.
+_box_dind_args() {
+  [[ "$(box_knob DOCKER 0)" == 1 ]] || return 0
+  local mode prefix name
+  if [[ ${BOX_CTR[0]} == container ]]; then
+    mode=nat
+  elif _box_is_krun; then
+    mode=tsi
+  else
+    echo "error: --docker runs an engine in the box's VM, and under $(box_runtime) there is none:" >&2
+    echo "       its dockerd would be root on this host. --docker=host uses the host's engine." >&2
+    exit 1
+  fi
+  [[ "$(_box_entry_version)" -ge 9 ]] || {
+    echo "error: $BOX_IMAGE predates the box's own Docker engine; rerun with --build-only" >&2
+    exit 1
+  }
+  prefix="$(_box_data_prefix)"
+  _box_data_lock "${prefix%-}"
+  name="${prefix}var-lib-docker"
+  if [[ ${BOX_CTR[0]} == container ]] && ! container volume inspect "$name" >/dev/null 2>&1; then
+    container volume create "$name" >/dev/null
+  fi
+  # DOCKER_CONFIG: box-dind.sh writes this launch's proxy into it, and every
+  # launch has its own proxy address, so it goes in the box's own /tmp rather
+  # than under /root, which all of this agent's boxes share. A `docker login`
+  # lasts the session.
+  BOX_RUN_ARGS+=(--cap-add ALL --volume "$name:/var/lib/docker"
+    --env "BOX_DIND=$mode"
+    --env "BOX_DIND_SH=$(gzip -9nc <"$BOX_LIB_DIR/box-dind.sh" | base64 | tr -d '\n')"
+    --env DOCKER_CONFIG=/tmp/docker-dind)
+  echo "==> docker: the box's own dockerd, images in $name" >&2
 }
 
 # ----------------------------------------------------------------- mounts -----
@@ -1947,14 +2015,18 @@ _box_fence_start() {
     echo "error: --fence needs podman or Apple's container" >&2
     exit 1
   fi
-  local knob
+  local knob val flag
   # A host port is one you named, so it may cross: the proxy relays it
-  # (_box_host_port_map). ssh, docker and egress would open everything.
+  # (_box_host_port_map). ssh, the host's docker and egress would open
+  # everything. The box's own engine (DOCKER=1) is fine: its containers leave
+  # through the box's network, so the fence holds them too.
   for knob in SSH DOCKER EGRESS; do
-    [[ -z "$(box_knob "$knob")" || "$(box_knob "$knob")" == 0 ]] || {
-      echo "error: --fence leaves no way out; drop --$(tr 'A-Z_' 'a-z-' <<<"$knob")" >&2
-      exit 1
-    }
+    val="$(box_knob "$knob" 0)"
+    [[ $val == 0 || ($knob == DOCKER && $val == 1) ]] && continue
+    flag="--$(tr 'A-Z_' 'a-z-' <<<"$knob")"
+    [[ $knob != DOCKER ]] || flag=--docker=host
+    echo "error: --fence leaves no way out; drop $flag" >&2
+    exit 1
   done
   BOX_FENCE_NET="$BOX_NAME_PREFIX-net-$$"
   if [[ ${BOX_CTR[0]} == podman ]]; then
@@ -2316,6 +2388,7 @@ box_run_args() {
   _box_proxy_start
   _box_runtime_args
   _box_gpu_args
+  _box_dind_args
   _box_host_port_args
   _box_data_volumes
   if [[ -n "$(box_knob SSH)" ]]; then

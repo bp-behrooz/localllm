@@ -10,8 +10,9 @@
 #   claude-box --build-only        (re)build the image and exit
 #   claude-box --ssh [args...]     forward your ssh-agent into the box, and pass the
 #                                 host's gh token along (same as CL_BOX_SSH=1)
-#   claude-box --docker [args...]  let the agent use the host's Docker / podman
-#                                 (same as CL_BOX_DOCKER=1)
+#   claude-box --docker [args...]  give the agent a Docker engine of its own, in
+#                                 the box's VM (same as CL_BOX_DOCKER=1); with
+#                                 --docker=host, the host's Docker / podman
 #   claude-box --host-port <port>  let the agent reach the host's 127.0.0.1:<port>
 #                                 (same as CL_BOX_HOST_PORT)
 #   claude-box --profile=NAME      read ~/.box.NAME.env (lines like
@@ -58,8 +59,9 @@
 #                       and, so `gh` works too, pass `gh auth token` from the host
 #   CL_BOX_PROFILE      name of a profile: ~/.box.NAME.env is read and its
 #                       variables passed into the box (same as --profile NAME)
-#   CL_BOX_DOCKER       1: let the agent use your Mac's Docker engine. Bridges your
-#                       Docker socket to a TCP port only this box can reach (socat).
+#   CL_BOX_DOCKER       1: the box's own Docker engine, in its VM. host: your
+#                       host's, its socket bridged to a TCP port only this box
+#                       can reach (socat).
 #   CL_BOX_DOCKER_SOCK  path to the Docker socket (auto-detected; colima first)
 #   CL_BOX_HOST_PORT    host port(s) the box may reach (same as --host-port)
 set -euo pipefail

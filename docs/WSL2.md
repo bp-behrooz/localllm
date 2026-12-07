@@ -81,7 +81,7 @@ sudo apt update
 sudo apt install -y podman uidmap socat git python3
 grep -q "^$USER:" /etc/subuid ||
   sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$USER"
-systemctl --user enable --now podman.socket   # only for --docker
+systemctl --user enable --now podman.socket   # only for --docker=host
 ```
 
 ## 4. Keys, projects and the boxes

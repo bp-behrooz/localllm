@@ -546,13 +546,13 @@ print(s.getsockname()[1], flush=True); time.sleep(30)' >"$BATS_TEST_TMPDIR/port"
   [[ $status -ne 0 && $output == *"no free port"* ]]
 }
 
-@test "bridges: under krun, --ssh and --docker are port forwards too, beside --host-port" {
+@test "bridges: under krun, --ssh and --docker=host are port forwards too, beside --host-port" {
   fake_mac_tools # only for its socat
   make_sock "$BATS_TEST_TMPDIR/agent.sock"
   make_sock "$BATS_TEST_TMPDIR/docker.sock"
   load_lib
   SSH_AUTH_SOCK="$BATS_TEST_TMPDIR/agent.sock"
-  CL_BOX_SSH=1 CL_BOX_DOCKER=1 CL_BOX_DOCKER_SOCK="$BATS_TEST_TMPDIR/docker.sock"
+  CL_BOX_SSH=1 CL_BOX_DOCKER=host CL_BOX_DOCKER_SOCK="$BATS_TEST_TMPDIR/docker.sock"
   BOX_HOST_PORTS=(5432)
   box_docker_bridge 2>/dev/null
   local docker=$BOX_BRIDGE_PORT
@@ -566,12 +566,12 @@ print(s.getsockname()[1], flush=True); time.sleep(30)' >"$BATS_TEST_TMPDIR/port"
   [[ ${BOX_RUN_ARGS[*]} != *map-host-loopback* && ${BOX_RUN_ARGS[*]} != *169.254* ]]
 }
 
-@test "bridges: a Mac serves --docker and --host-port on the gateway, to this box alone" {
+@test "bridges: a Mac serves --docker=host and --host-port on the gateway, to this box alone" {
   as_mac
   fake_mac_tools
   make_sock "$BATS_TEST_TMPDIR/docker.sock"
   export CL_BOX_DOCKER_SOCK="$BATS_TEST_TMPDIR/docker.sock" FAKE_BOX_IP=192.168.64.31
-  FAKE_RUN_SLEEP=3 run_box --docker --host-port=5432,6379 --shell -c true
+  FAKE_RUN_SLEEP=3 run_box --docker=host --host-port=5432,6379 --shell -c true
   [[ $status -eq 0 ]]
   [[ $output == *"127.0.0.1:5432,6379 forwarded to the Mac (only those, only this box)"* ]]
   [[ $output != *"nothing listens"* ]]
@@ -2158,6 +2158,112 @@ c["custom_providers"]["localllm"]["api_key"]="legacy-local-key";json.dump(c,open
   [[ $status -eq 0 ]]
   run_has --device /dev/kfd
   ! grep -qx -- /dev/kfd "$FAKE_DIR/proxy.args"
+}
+
+# ------------------------------------------------------------------- dind -----
+# krun launches go through box_run_args: a whole one stops at /dev/kvm here.
+# dind_args prints the args one per line.
+dind_args() {
+  load_lib
+  BOX_CTR=(podman)
+  CL_BOX_DOCKER=1
+  box_run_args 2>/dev/null
+  printf '%s\n' "${BOX_RUN_ARGS[@]}"
+}
+
+@test "dind: krun gets every capability, its own engine and an images volume" {
+  export FAKE_ENTRY=9
+  local args
+  args="$(dind_args)"
+  grep -qx -- 'krun' <<<"$args"
+  grep -qx -- 'ALL' <<<"$args"
+  grep -qx -- 'BOX_DIND=tsi' <<<"$args"
+  grep -qx -- 'DOCKER_CONFIG=/tmp/docker-dind' <<<"$args"
+  grep -qx -- 'agentbox-default-.*-var-lib-docker:/var/lib/docker' <<<"$args"
+  # the script itself, as box-entry will unpack it
+  [[ "$(sed -n 's/^BOX_DIND_SH=//p' <<<"$args" | base64 -d | gzip -d)" == "$(cat "$TOOLS/box-dind.sh")" ]]
+}
+
+@test "dind: a Mac uses Docker's bridge, and checks its volume exists" {
+  as_mac
+  FAKE_ENTRY=9 run_box --docker --shell -c true
+  [[ $status -eq 0 ]]
+  run_has --cap-add ALL
+  run_has --env BOX_DIND=nat
+  call_has "container volume inspect agentbox-default-"
+  ! grep -q '^DOCKER_HOST' "$FAKE_DIR/run.args"
+}
+
+@test "dind: off by default, and not for --docker=host" {
+  as_mac
+  fake_mac_tools
+  FAKE_ENTRY=9 run_box --shell -c true
+  [[ $status -eq 0 ]]
+  run_lacks --cap-add
+  ! grep -q '^BOX_DIND' "$FAKE_DIR/run.args"
+  make_sock "$BATS_TEST_TMPDIR/docker.sock"
+  CL_BOX_DOCKER_SOCK="$BATS_TEST_TMPDIR/docker.sock" FAKE_ENTRY=9 FAKE_RUN_SLEEP=3 \
+    run_box --docker=host --shell -c true
+  [[ $status -eq 0 ]]
+  run_lacks --cap-add
+  ! grep -q '^BOX_DIND' "$FAKE_DIR/run.args"
+  grep -q '^DOCKER_HOST=tcp://' "$FAKE_DIR/run.args"
+}
+
+@test "dind: refused without a VM, pointing at --docker=host, and on an older image" {
+  export FAKE_ENTRY=9
+  CL_BOX_RUNTIME=crun run_box --docker --shell -c true
+  [[ $status -ne 0 && $output == *"under crun there is none"* && $output == *"--docker=host uses"* ]]
+  as_wsl
+  run_box --docker --shell -c true
+  [[ $status -ne 0 && $output == *"there is none"* ]]
+  as_mac
+  FAKE_ENTRY=8 run_box --docker --shell -c true
+  [[ $status -ne 0 && $output == *"predates the box's own Docker engine"* ]]
+}
+
+@test "dind: a DOCKER knob that isn't 0, 1 or host is refused" {
+  as_mac
+  CL_BOX_DOCKER=yes run_box --shell -c true
+  [[ $status -ne 0 && $output == *"CL_BOX_DOCKER 'yes'"* ]]
+  [[ ! -e $FAKE_DIR/run.args ]]
+}
+
+@test "dind: fencing allows the box's own engine, not the host's" {
+  load_lib
+  BOX_CTR=(podman)
+  CL_BOX_PROXY=1 CL_BOX_RUNTIME=crun CL_BOX_FENCE=1
+  podman() { :; }
+  CL_BOX_DOCKER=host
+  run _box_fence_start
+  [[ $status -ne 0 && $output == *"drop --docker=host"* ]]
+  CL_BOX_DOCKER=1
+  run _box_fence_start
+  [[ $status -eq 0 ]]
+}
+
+@test "dind: shares the data lock with the VOLUME paths" {
+  printf 'VOLUME /var/lib/postgresql\n' >"$HOME/.box.default.dockerfile"
+  export FAKE_ENTRY=9
+  local args
+  args="$(dind_args)"
+  grep -qx -- 'agentbox-default-.*-var-lib-docker:/var/lib/docker' <<<"$args"
+  grep -qx -- 'agentbox-default-.*-var-lib-postgresql:/var/lib/postgresql' <<<"$args"
+}
+
+@test "dind: box-dind.sh points containers at the proxy, and drops it when off" {
+  local f="$BATS_TEST_TMPDIR/f.sh"
+  sed -n '/^proxies() {/,/^}/p' "$TOOLS/box-dind.sh" >"$f"
+  export DOCKER_CONFIG="$BATS_TEST_TMPDIR/dc"
+  mkdir -p "$DOCKER_CONFIG"
+  echo '{"auths":{"r.example":{}}}' >"$DOCKER_CONFIG/config.json"
+  HTTPS_PROXY=http://10.0.0.2:8080 HTTP_PROXY=http://10.0.0.2:8080 NO_PROXY=127.0.0.1 \
+    sh -c ". '$f'; proxies"
+  [[ $(jq -r .proxies.default.httpsProxy "$DOCKER_CONFIG/config.json") == http://10.0.0.2:8080 ]]
+  [[ $(jq -r .proxies.default.noProxy "$DOCKER_CONFIG/config.json") == 127.0.0.1 ]]
+  [[ $(jq -c .auths "$DOCKER_CONFIG/config.json") == '{"r.example":{}}' ]]
+  env -u HTTPS_PROXY sh -c ". '$f'; proxies"
+  [[ $(jq -c .proxies "$DOCKER_CONFIG/config.json") == '{}' ]]
 }
 
 # ------------------------------------------------------------------- size -----

@@ -154,7 +154,7 @@ The agent joins only an internal network. Only the proxy also joins an
 outbound network, listed first so macOS selects working routing and DNS.
 On Linux this works under both crun and krun: libkrun opens the VM's sockets
 in the container's network namespace, so the VM sits on the internal network
-too. WSL2 requires an explicit `--no-fence`. Fencing refuses `--ssh`, `--docker`, and `--egress`,
+too. WSL2 requires an explicit `--no-fence`. Fencing refuses `--ssh`, `--docker=host`, and `--egress`,
 which would open other paths out.
 
 Host ports (`--host-port`, a profile's `BOX_LAUNCH_PORT`) are ports you chose
