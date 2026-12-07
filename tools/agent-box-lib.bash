@@ -1744,6 +1744,10 @@ print(" ".join(sorted({name for r in c.get("rules") or [] for name in r.get("fak
       # (TEST-NET-1, never dialed), as the fence network has no default route.
       if [[ ${BOX_CTR[0]} == podman ]]; then
         args+=(-e "BOX_RELAY=192.0.2.1 ${BOX_RELAY_SPECS[*]}" -v "$(_box_vol "$BOX_RELAY_SOCKS" /run/box-relay rw private)")
+        # SELinux denies container_t connecting to a socket an unconfined
+        # process listens on, which the host's socat is, and no label on the
+        # file changes that. So the proxy drops its label; the box keeps its.
+        if _box_selinux; then args+=(--security-opt label=disable); fi
       else
         args+=(-e "BOX_RELAY=$(_box_gateway) ${BOX_RELAY_SPECS[*]}")
       fi

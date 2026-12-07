@@ -2050,6 +2050,13 @@ c["custom_providers"]["localllm"]["api_key"]="legacy-local-key";json.dump(c,open
   [[ ! -e $socks ]]
   run pgrep -f "UNIX-LISTEN:$socks"
   [[ $status -ne 0 ]]
+  ! grep -qx -- 'label=disable' "$FAKE_DIR/proxy.args"
+
+  # SELinux: the proxy alone drops its label, to reach the host's socket
+  FAKE_SELINUX=true run_box --proxy="$BATS_TEST_TMPDIR/proxy.json" --fence --host-port=5432 --shell -c true
+  [[ $status -eq 0 ]]
+  grep -qx -- 'label=disable' "$FAKE_DIR/proxy.args"
+  ! grep -qx -- 'label=disable' "$FAKE_DIR/run.args"
 }
 
 @test "fence: on a Mac a launch port goes through the proxy, to the proxy alone" {
