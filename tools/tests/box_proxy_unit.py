@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import stat
 import subprocess
 import sys
@@ -31,6 +32,7 @@ spec = importlib.util.spec_from_file_location("addon", TOOLS / "box-proxy-addon.
 addon = importlib.util.module_from_spec(spec)
 with patch.dict(sys.modules, mitmproxy=mitm):
     spec.loader.exec_module(addon)
+import signal as _signal
 
 
 class ProxyTests(unittest.TestCase):
@@ -358,6 +360,500 @@ class ProxyTests(unittest.TestCase):
                 self.assertEqual(list((root / "ca").glob("run-*.json")), [])
             finally:
                 os.umask(old)
+
+
+class ReloadTests(unittest.TestCase):
+    """Edits to a launch's config reach the running proxy without a restart."""
+
+    RULE = {"host": "api.example.com", "with": "Bearer {cmd:printf one}", "fake_env": ["TOKEN"]}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.cfg = self.root / "box.proxy.json"
+        self.dir = self.root / "state"
+        self.journal = self.root / "journal"
+        self.write({"allow": ["api.example.com"], "rules": [self.RULE],
+                    "journal": {"path": str(self.journal / "calls.jsonl")}})
+        args = types.SimpleNamespace(config=str(self.cfg), dir=str(self.dir), out=None,
+                                     session="s1", subdir="gen-0")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            CLI["cmd_render"](args)
+        self.script = out.getvalue().strip()
+        self.logs, self.kills = [], []
+        self.rl = CLI["Reloader"](str(self.cfg), str(self.dir), "s1", "proxy-1", ["podman"],
+                                  journal=CLI["journal_dir"](str(self.journal / "x")),
+                                  log=self.logs.append)
+        self.addCleanup(self.rl.stop_refresher)
+        self.addCleanup(self.tmp.cleanup)
+
+    def write(self, cfg):
+        self.cfg.write_text(json.dumps(cfg) if not isinstance(cfg, str) else cfg)
+
+    def rendered(self):
+        return json.loads((self.dir / "proxy.json").read_text())
+
+    def check(self, saved=False):
+        real = subprocess.run
+
+        def run(argv, *a, **kw):
+            if isinstance(argv, list) and argv[:1] == ["podman"]:
+                self.kills.append(argv)
+                return types.SimpleNamespace(returncode=0, stderr="")
+            return real(argv, *a, **kw)
+        with patch.object(subprocess, "run", run):
+            return self.rl.check(saved=saved)
+
+    def test_first_render_uses_a_generation_directory(self):
+        self.assertEqual(self.script, str(self.dir / "gen-0/refresh.sh"))
+        self.assertEqual((self.dir / "gen-0/secret-0").read_text(), "one")
+        self.assertEqual(self.rendered()["rules"][0]["with"],
+                         "Bearer {file:/etc/box-proxy/gen-0/secret-0}")
+
+    def test_an_edit_renders_a_new_generation_and_signals_the_proxy(self):
+        self.assertFalse(self.check())  # nothing changed yet
+        self.write({"allow": ["api.example.com", "new.example.com"],
+                    "rules": [dict(self.RULE, **{"with": "Bearer {cmd:printf two}"})],
+                    "journal": {"path": str(self.journal / "other.jsonl")}})
+        self.assertTrue(self.check())
+        cfg = self.rendered()
+        self.assertEqual(cfg["allow"], ["api.example.com", "new.example.com"])
+        self.assertEqual(cfg["session"], "s1")
+        self.assertEqual(cfg["journal"]["path"], "/var/journal/other.jsonl")
+        self.assertEqual(cfg["rules"][0]["with"], "Bearer {file:/etc/box-proxy/gen-1/secret-0}")
+        self.assertEqual((self.dir / "gen-1/secret-0").read_text(), "two")
+        # the generation the old config points at is untouched until it goes
+        self.assertEqual((self.dir / "gen-0/secret-0").read_text(), "one")
+        self.assertEqual(stat.S_IMODE((self.dir / "proxy.json").stat().st_mode), 0o600)
+        self.assertEqual(self.kills, [["podman", "kill", "--signal", "HUP", "proxy-1"]])
+        self.assertIsNotNone(self.rl.refresher)
+        self.assertTrue(any("reloaded" in m for m in self.logs), self.logs)
+        # the old generation stays through its grace, then goes
+        self.assertTrue((self.dir / "gen-0").exists())
+        self.assertIsNotNone(self.rl.sweep())
+        self.assertTrue((self.dir / "gen-0").exists())
+        self.assertIsNone(self.rl.sweep(now=float("inf")))
+        self.assertFalse((self.dir / "gen-0").exists())
+        self.assertEqual([p.name for p in self.dir.glob(".*")], [])
+
+    def test_a_bad_edit_keeps_what_runs(self):
+        before = (self.dir / "proxy.json").read_text()
+        for bad, why in (('{"allow": ["api.example.com"', "Expecting"),
+                         ({"rules": []}, "needs \"allow\""),
+                         ({"allow": "all", "rules": [{"host": "x", "with": "{cmd:exit 3}",
+                                                      "fake_env": []}]}, "exit 3"),
+                         ({"allow": "all", "rules": [{"host": "x", "with": "{env:BOX_UNSET_VAR}",
+                                                      "fake_env": []}]}, "BOX_UNSET_VAR"),
+                         ({"allow": "all", "journal": {"path": str(self.root / "elsewhere/c.jsonl")}},
+                          "needs a restart")):
+            with self.subTest(why=why):
+                self.logs.clear()
+                self.write(bad)
+                self.assertFalse(self.check())
+                self.assertEqual((self.dir / "proxy.json").read_text(), before)
+                self.assertTrue(any("rejected" in m and why in m for m in self.logs), self.logs)
+                self.assertFalse((self.dir / "gen-1").exists())
+        self.assertEqual(self.kills, [])
+        # a deleted file is not an edit either
+        self.cfg.unlink()
+        self.assertFalse(self.check())
+        self.assertEqual((self.dir / "proxy.json").read_text(), before)
+
+    def test_journal_may_go_but_not_move_and_new_fake_env_is_named(self):
+        self.write({"allow": "all", "rules": [dict(self.RULE, fake_env=["TOKEN", "NEW_TOKEN"])]})
+        self.assertTrue(self.check())
+        self.assertNotIn("journal", self.rendered())
+        self.assertTrue(any("NEW_TOKEN" in m and "TOKEN," not in m for m in self.logs), self.logs)
+
+    def test_odd_json_and_failed_writes_are_rejected_not_fatal(self):
+        before = (self.dir / "proxy.json").read_text()
+        for bad in ("null", "5", "true", '"allow me"', "[]"):
+            with self.subTest(bad=bad):
+                self.logs.clear()
+                self.write(bad)
+                self.assertFalse(self.check())
+                self.assertTrue(any("rejected" in m for m in self.logs), self.logs)
+        self.write({"allow": "all"})
+        with patch.dict(CLI["Reloader"].reload.__globals__,
+                        write_private_json=lambda *a: (_ for _ in ()).throw(OSError(28, "No space left"))):
+            self.assertFalse(self.check())
+        self.assertTrue(any("No space left" in m for m in self.logs), self.logs)
+        self.assertEqual((self.dir / "proxy.json").read_text(), before)
+        self.assertFalse((self.dir / "gen-1").exists())
+
+    def test_a_rejected_edit_is_retried_when_saved_again(self):
+        flag = self.root / "logged-in"
+        self.write({"allow": ["only.example.com"], "rules": [
+            dict(self.RULE, **{"with": f"Bearer {{cmd:test -f {flag} && printf ok}}"})]})
+        self.assertFalse(self.check(saved=True))  # the command fails: rejected
+        flag.touch()
+        self.assertFalse(self.check())  # a quiet look at the same bytes: no retry
+        self.assertTrue(self.check(saved=True))  # saved again, unchanged: retried
+        self.assertEqual(self.rendered()["allow"], ["only.example.com"])
+        self.assertFalse(self.check(saved=True))  # accepted: a re-save is no edit
+
+    def test_an_edit_made_while_render_ran_is_not_lost(self):
+        # render read the first version; this lands before the watcher's first look
+        self.write({"allow": ["late.example.com"]})
+        rl = CLI["Reloader"](str(self.cfg), str(self.dir), "s1", log=self.logs.append,
+                             journal=self.rl.journal)
+        self.addCleanup(rl.stop_refresher)
+        self.assertTrue(rl.check())
+        self.assertEqual(self.rendered()["allow"], ["late.example.com"])
+
+    def test_an_edit_that_hands_the_config_to_the_box_is_refused(self):
+        project = self.root / "project"
+        project.mkdir()
+        moved = project / "proxy.json"
+        moved.write_text(json.dumps({"allow": "all"}))
+        link = self.root / "link.json"
+        link.write_text(json.dumps({"allow": ["a.example.com"]}))
+        rl = CLI["Reloader"](str(link), str(self.dir), "s1", log=self.logs.append,
+                             journal=self.rl.journal, writable=[str(project)])
+        self.addCleanup(rl.stop_refresher)
+        before = (self.dir / "proxy.json").read_text()
+        link.unlink()
+        link.symlink_to(moved)  # retargeted into the project mid-session
+        self.assertFalse(rl.check(saved=True))
+        self.assertTrue(any("which the box can write" in m and "relaunch" in m
+                            for m in self.logs), self.logs)
+        self.assertEqual((self.dir / "proxy.json").read_text(), before)
+
+    def test_exposure_follows_every_link(self):
+        project, dots = self.root / "project", self.root / "dots"
+        project.mkdir()
+        dots.mkdir()
+        (dots / "real.json").write_text("{}")
+        self.assertEqual(CLI["exposure"](str(dots / "real.json"), [str(project)]), [])
+        self.assertEqual(len(CLI["exposure"](str(project / "x.json"), [str(project)])), 1)
+        # home link -> a link inside the project -> the real file elsewhere:
+        # the box can retarget the middle one
+        (project / "mid.json").symlink_to(dots / "real.json")
+        (self.root / "home.json").symlink_to(project / "mid.json")
+        found = CLI["exposure"](str(self.root / "home.json"), [str(project)])
+        self.assertEqual(len(found), 1)
+        self.assertIn("mid.json", found[0])
+        # a writable mount that is itself reached through a link still counts
+        (self.root / "via").symlink_to(project)
+        self.assertEqual(len(CLI["exposure"](str(project / "x.json"), [str(self.root / "via")])), 1)
+        self.assertEqual(CLI["exposure"](str(self.root / "project-sibling.json"), [str(project)]), [])
+
+    @staticmethod
+    def until(what, ok, tries=100):
+        for _ in range(tries):
+            if ok():
+                return
+            threading.Event().wait(0.05)
+        raise AssertionError(f"timed out waiting for {what}")
+
+    @staticmethod
+    def running(script):
+        return subprocess.run(["pgrep", "-f", "^sh " + str(script)],
+                              capture_output=True).returncode == 0
+
+    def test_exposure_sees_linked_directories_and_hard_links(self):
+        project, safe = self.root / "project", self.root / "safe"
+        project.mkdir()
+        safe.mkdir()
+        (safe / "proxy.json").write_text("{}")
+        # proj/conf -> safe: the box can point conf anywhere
+        (project / "conf").symlink_to(safe)
+        found = CLI["exposure"](str(project / "conf/proxy.json"), [str(project)])
+        self.assertTrue(any("conf" in f for f in found), found)
+        (self.root / "home.json").symlink_to(project / "conf/proxy.json")
+        self.assertTrue(CLI["exposure"](str(self.root / "home.json"), [str(project)]))
+        # relative spellings and .. land on the same names
+        rel = os.path.relpath(project / "conf/proxy.json")
+        self.assertTrue(CLI["exposure"](rel, [str(project) + "/"]))
+        self.assertEqual(CLI["exposure"](str(project / "../safe/proxy.json"), [str(project)]), [])
+        # a hard link could be anywhere
+        os.link(safe / "proxy.json", self.root / "twin.json")
+        found = CLI["exposure"](str(safe / "proxy.json"), [str(project)])
+        self.assertTrue(any("hard links" in f for f in found), found)
+
+    def test_a_different_route_mid_session_needs_a_relaunch(self):
+        a, b = self.root / "a", self.root / "b"
+        a.mkdir()
+        b.mkdir()
+        (a / "p.json").write_text(json.dumps({"allow": ["a.example.com"]}))
+        (b / "p.json").write_text(json.dumps({"allow": "all"}))
+        link = self.root / "link.json"
+        link.symlink_to(a / "p.json")
+        project = self.root / "project"
+        project.mkdir()
+        rl = CLI["Reloader"](str(link), str(self.dir), "s1", log=self.logs.append,
+                             journal=self.rl.journal, writable=[str(project)])
+        self.addCleanup(rl.stop_refresher)
+        before = (self.dir / "proxy.json").read_text()
+        link.unlink()
+        link.symlink_to(b / "p.json")  # outside every writable mount, but a new route
+        self.assertFalse(rl.check(saved=True))
+        self.assertTrue(any("different path than at launch" in m for m in self.logs), self.logs)
+        self.assertEqual((self.dir / "proxy.json").read_text(), before)
+        # said yes at launch (no writable list): applied
+        rl = CLI["Reloader"](str(link), str(self.dir), "s1", log=self.logs.append,
+                             journal=self.rl.journal)
+        self.addCleanup(rl.stop_refresher)
+        (b / "p.json").write_text(json.dumps({"allow": ["b.example.com"]}))
+        self.assertTrue(rl.check(saved=True))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "PR_SET_PDEATHSIG")
+    def test_a_refresher_dies_with_a_killed_watcher(self):
+        out = subprocess.run(
+            ["sh", "-c", f"{shlex.quote(sys.executable)} {shlex.quote(str(TOOLS / 'box-proxy'))} watch "
+             f"--config {shlex.quote(str(self.cfg))} --dir {shlex.quote(str(self.dir))} --session s1 "
+             f"--refresh {shlex.quote(self.script)} >/dev/null 2>&1 & echo $!"],
+            capture_output=True, text=True, timeout=30)
+        pid = int(out.stdout.split()[0])
+        self.until("the refresher", lambda: self.running(self.script))
+        os.kill(pid, 9)
+        self.until("the refresher to follow its watcher", lambda: not self.running(self.script))
+
+    def test_the_watcher_process_survives_bad_edits_and_owns_its_refresher(self):
+        # The real thing: `box-proxy watch` with a fake container CLI.
+        fake = self.root / "ctr"
+        fake.write_text(f"#!/bin/sh\necho \"$@\" >>{self.root}/signals\n")
+        fake.chmod(0o755)
+        log_path = self.root / "watch.log"
+        log = open(log_path, "w")
+        self.addCleanup(log.close)
+        proc = subprocess.Popen(
+            [sys.executable, str(TOOLS / "box-proxy"), "watch", "--config", str(self.cfg),
+             "--dir", str(self.dir), "--session", "s1", "--refresh", self.script,
+             "--journal-dir", CLI["journal_dir"](str(self.journal / "x")),
+             "--container", "proxy-1", "--", str(fake)],
+            stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+        signals = self.root / "signals"
+        try:
+            self.until("the refresher", lambda: self.running(self.script))
+            # nonsense first: logged, and the watcher keeps going
+            self.cfg.write_text("null")
+            self.until("the rejection", lambda: "rejected" in log_path.read_text())
+            self.assertIsNone(proc.poll(), log_path.read_text())
+            self.assertFalse(signals.exists())
+            # then an editor's save: a new file renamed over the old one
+            temp = self.root / ".box.proxy.json.swp"
+            temp.write_text(json.dumps({"allow": ["other.example.com"], "rules": [
+                dict(self.RULE, **{"with": "Bearer {cmd:printf three}"})]}))
+            os.replace(temp, self.cfg)
+            self.until("the signal", signals.exists)
+            self.assertEqual(signals.read_text(), "kill --signal HUP proxy-1\n")
+            self.assertEqual(self.rendered()["allow"], ["other.example.com"])
+            new = self.dir / "gen-1/refresh.sh"
+            self.until("the new refresher", lambda: self.running(new))
+            self.until("the old refresher to stop", lambda: not self.running(self.script))
+        finally:
+            proc.terminate()
+            self.assertEqual(proc.wait(5), 0)
+        # stopping the watcher stops the refresher it was running
+        self.until("the refresher to stop with the watcher", lambda: not self.running(new))
+
+    def test_the_watcher_leaves_with_the_launch(self):
+        # A launcher killed outright runs no exit trap: the watcher notices its
+        # parent is gone and takes the refresher down itself.
+        out = subprocess.run(
+            ["sh", "-c", f"BOX_PROXY_WATCH_TICK=0.2 {shlex.quote(sys.executable)} {shlex.quote(str(TOOLS / 'box-proxy'))} watch "
+             f"--config {shlex.quote(str(self.cfg))} --dir {shlex.quote(str(self.dir))} --session s1 "
+             f"--refresh {shlex.quote(self.script)} >/dev/null 2>&1 & echo $!; sleep 1"],
+            capture_output=True, text=True, timeout=30)
+        pid = int(out.stdout.split()[0])
+        def reap():
+            with contextlib.suppress(OSError):
+                os.kill(pid, 9)
+        self.addCleanup(reap)
+        # the parent shell has exited; the watcher wakes within its tick
+        self.until("the watcher to leave", lambda: subprocess.run(
+            ["kill", "-0", str(pid)], capture_output=True).returncode != 0, tries=300)
+        self.until("its refresher to stop", lambda: not self.running(self.script))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "inotify")
+    def test_inotify_sees_saves_through_a_symlink_and_ignores_neighbours(self):
+        real = self.root / "dotfiles"
+        real.mkdir()
+        target = real / "proxy.json"
+        target.write_text("{}")
+        link = self.root / "link.json"
+        link.symlink_to(target)
+        watch = CLI["InotifyWatch"](str(link))
+        self.assertFalse(watch.wait(0.05))
+        (self.root / "unrelated").write_text("x")
+        (real / "unrelated").write_text("x")
+        self.assertFalse(watch.wait(0.1))
+        target.write_text('{"allow": "all"}')  # in place, in the link's target directory
+        self.assertTrue(watch.wait(1))
+        temp = real / "proxy.json.new"
+        temp.write_text("{}")
+        os.replace(temp, target)  # renamed over
+        self.assertTrue(watch.wait(1))
+
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "inotify")
+    def test_inotify_recovers_a_lost_directory_and_follows_a_chain(self):
+        home = self.root / "home"
+        home.mkdir()
+        cfg = home / "proxy.json"
+        cfg.write_text("{}")
+        watch = CLI["InotifyWatch"](str(cfg))
+        # the directory goes away and comes back: its watch is dead
+        home.rename(self.root / "gone")
+        self.assertTrue(watch.wait(1))
+        while watch.wait(0.1):
+            pass
+        home.mkdir()
+        watch.rewatch()  # what the watcher's next pass does after a hit
+        cfg.write_text('{"allow": "all"}')
+        self.assertTrue(watch.wait(1))
+        # link -> mid -> a; retargeting mid (in its own directory) is seen
+        a, b, links = self.root / "a", self.root / "b", self.root / "links"
+        for d in (a, b, links):
+            d.mkdir()
+        (a / "p.json").write_text("{}")
+        (b / "p.json").write_text("{}")
+        (links / "mid.json").symlink_to(a / "p.json")
+        top = self.root / "top.json"
+        top.symlink_to(links / "mid.json")
+        watch = CLI["InotifyWatch"](str(top))
+        new = links / "mid.new"
+        new.symlink_to(b / "p.json")
+        os.replace(new, links / "mid.json")
+        self.assertTrue(watch.wait(1))
+        while watch.wait(0.1):
+            pass
+        (b / "p.json").write_text('{"allow": "none"}')  # the new target's directory is watched now
+        self.assertTrue(watch.wait(1))
+        self.assertNotIn(str(a), watch.dirs)
+
+
+class AddonReloadTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "proxy.json"
+        self.write({"session": "s", "allow": ["a.example.com"],
+                    "rules": [{"host": "a.example.com", "respond": {"x": 1}}]})
+        self.proxy = addon.BoxProxy()
+        with patch.dict(os.environ, BOX_PROXY_CONFIG=str(self.path)):
+            self.proxy.load(None)
+
+    def write(self, cfg):
+        temp = self.path.with_suffix(".tmp")
+        temp.write_text(cfg if isinstance(cfg, str) else json.dumps(cfg))
+        os.replace(temp, self.path)
+
+    def test_reload_swaps_the_config_and_a_bad_one_keeps_it(self):
+        self.assertTrue(self.proxy.allowed("a.example.com"))
+        self.write({"session": "s", "allow": ["b.example.com"]})
+        with patch.object(addon.CREDS, "clear") as clear:
+            self.proxy.reload()
+        clear.assert_called_once()
+        self.assertFalse(self.proxy.allowed("a.example.com"))
+        self.assertTrue(self.proxy.allowed("b.example.com"))
+        self.assertEqual(self.proxy.rules, [])
+        for bad in ('{"allow": ', '["not", "an", "object"]', '{"allow": 5}',
+                    '{"allow": "all", "rules": "x"}'):
+            with self.subTest(bad=bad):
+                self.write(bad)
+                self.proxy.reload()
+                self.assertTrue(self.proxy.allowed("b.example.com"))
+                self.assertFalse(self.proxy.allow_all)
+        self.path.unlink()
+        self.proxy.reload()
+        self.assertTrue(self.proxy.allowed("b.example.com"))
+
+    def test_a_config_with_wrong_types_changes_nothing(self):
+        self.write({"session": "s", "allow": ["b.example.com"]})
+        self.proxy.reload()
+        for bad in ({"allow": "all", "journal": {"path": 5}},
+                    {"allow": [5]},
+                    {"allow": "all", "rules": [{"with": "x"}]},
+                    {"allow": "all", "rules": ["x"]},
+                    {"allow": "all", "journal": {"calls": [1]}},
+                    {"allow": "all", "journal": ["x"]}):
+            with self.subTest(bad=bad):
+                self.write(bad)
+                self.proxy.reload()  # must not raise
+                self.assertFalse(self.proxy.allow_all)
+                self.assertEqual(self.proxy.allow, ["b.example.com"])
+                # and a request still meets the allow-list: the recheck can't raise either
+                self.proxy.checked = -1e9
+                flow = types.SimpleNamespace(request=types.SimpleNamespace(
+                    host="c.example.com", pretty_host="c.example.com", scheme="https",
+                    path="/", method="GET", headers={}), response=None)
+                self.proxy.http_connect(flow)
+                self.assertEqual(flow.response.status_code, 403)
+
+    def test_sighup_is_ignored_until_the_handler_only_for_a_launch(self):
+        old = _signal.getsignal(_signal.SIGHUP)
+        self.addCleanup(_signal.signal, _signal.SIGHUP, old)
+        # setUp loaded a launch's config: a HUP before `running` is ignored
+        self.assertEqual(_signal.getsignal(_signal.SIGHUP), _signal.SIG_IGN)
+        # `box-proxy run`'s private copy: no watcher, so HUP keeps ending it
+        temp = Path(self.tmp.name) / "run.json"
+        temp.write_text('{"allow": "none"}')
+        with patch.dict(os.environ, BOX_PROXY_CONFIG=str(temp), BOX_PROXY_CONFIG_TEMP=str(temp)):
+            addon.BoxProxy().load(None)
+        self.assertEqual(_signal.getsignal(_signal.SIGHUP), _signal.SIG_DFL)
+        self.assertFalse(temp.exists())
+
+    def test_a_rejected_config_is_not_reread_on_every_request(self):
+        self.write('{"allow": [5]}')
+        with patch.object(addon, "log") as logged:
+            self.proxy.reload()
+            self.proxy.checked = -1e9
+            self.proxy._recheck()
+        self.assertEqual(logged.call_count, 1)
+
+    def test_traffic_notices_a_missed_signal_within_the_interval(self):
+        self.write({"session": "s", "allow": "none"})
+        flow = types.SimpleNamespace(request=types.SimpleNamespace(
+            host="a.example.com", pretty_host="a.example.com", scheme="https",
+            path="/", method="GET", headers={}), response=None)
+        with patch.object(addon.time, "monotonic", return_value=self.proxy.checked + 1):
+            self.proxy.http_connect(flow)
+        self.assertIsNone(flow.response)  # within the interval: the old config still answers
+        with patch.object(addon.time, "monotonic", return_value=self.proxy.checked + 1 + addon.BoxProxy.RECHECK):
+            self.proxy.http_connect(flow)
+        self.assertEqual(flow.response.status_code, 403)
+
+    def test_journal_writer_survives_a_reload_that_keeps_its_path(self):
+        self.write({"session": "s", "allow": "all",
+                    "journal": {"path": str(Path(self.tmp.name) / "c.jsonl"), "calls": ["*"]}})
+        self.proxy.reload()
+        calls = self.proxy.calls
+        self.write({"session": "s", "allow": "none",
+                    "journal": {"path": str(Path(self.tmp.name) / "c.jsonl"), "calls": ["x"]}})
+        self.proxy.reload()
+        self.assertIs(self.proxy.calls, calls)
+        self.write({"session": "s", "allow": "none"})
+        self.proxy.reload()
+        self.assertIsNone(self.proxy.calls)
+
+    def test_a_real_sighup_reloads_only_a_launch_config(self):
+        import asyncio
+        import signal as sig
+
+        async def hup():
+            self.proxy.running()
+            try:
+                os.kill(os.getpid(), sig.SIGHUP)
+                for _ in range(100):
+                    await asyncio.sleep(0.01)
+                    if self.proxy.allow_all:
+                        break
+            finally:
+                asyncio.get_running_loop().remove_signal_handler(sig.SIGHUP)
+        self.write({"session": "s", "allow": "all"})
+        asyncio.run(hup())
+        self.assertTrue(self.proxy.allow_all)
+        # `box-proxy run`'s copy is gone once read: nothing to reload, no handler
+        self.proxy.reloadable = False
+
+        async def registers():
+            loop = asyncio.get_running_loop()
+            with patch.object(loop, "add_signal_handler") as add:
+                self.proxy.running()
+            return add.called
+        self.assertFalse(asyncio.run(registers()))
 
 
 if __name__ == "__main__":

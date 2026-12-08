@@ -10,6 +10,11 @@ looking at a session afterwards.
 
     box-proxy run --config ~/.box.NAME.proxy.json [--bind 127.0.0.1:PORT]
 
+A launch renders the config for the proxy container and keeps it current:
+
+    box-proxy render --config CFG --dir DIR --session S --subdir gen-0
+    box-proxy watch  --config CFG --dir DIR --session S --container NAME -- podman
+
 The CA lives in ~/.config/agent-box/mitm (or --confdir). `box-proxy ca` prints
 the certificate to bake into the box image; the key never leaves the host.
 
@@ -36,6 +41,7 @@ box-proxy-addon.py for the whole rule set.
 
 import argparse
 import base64
+import contextlib
 import json
 import math
 import os
@@ -46,6 +52,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -80,8 +87,18 @@ def mitmdump():
 
 
 def load_config(path):
-    with open(path, encoding="utf-8") as f:
-        cfg = json.load(f)
+    with open(path, "rb") as f:
+        return parse_config(f.read())
+
+
+def parse_config(data):
+    """Validate a config's bytes; exits with the reason if they don't hold one."""
+    try:
+        cfg = json.loads(data)
+    except ValueError as e:
+        sys.exit(f"box-proxy: the config is not valid JSON ({e})")
+    if not isinstance(cfg, dict):
+        sys.exit("box-proxy: the config must be a JSON object")
     if "allow" not in cfg:
         sys.exit('box-proxy: the config needs "allow": a list of hosts, "all" '
                  'for the box\'s normal network, or "none" to keep it offline')
@@ -204,8 +221,9 @@ def cmd_ca(args):
     print(cert)
 
 
-def render_template(template, out_dir, refreshers, ttl):
-    """Keep secret text out of templates; commands get a host-side refresher."""
+def render_template(template, out_dir, refreshers, ttl, mount="/etc/box-proxy"):
+    """Keep secret text out of templates; commands get a host-side refresher.
+    `mount` is where the container sees out_dir."""
     out, i, n = [], 0, len(refreshers)
     while True:
         start = template.find("{", i)
@@ -220,7 +238,7 @@ def render_template(template, out_dir, refreshers, ttl):
         expr = template[start + 1:end].strip()
         if expr.startswith("cmd:"):
             local = os.path.join(out_dir, f"secret-{n}")
-            out.append("{file:/etc/box-proxy/" + os.path.basename(local) + "}")
+            out.append("{file:" + mount + "/" + os.path.basename(local) + "}")
             refreshers.append((expr[4:], local, max(int(ttl), 30)))
             n += 1
         elif expr.startswith("file:"):
@@ -239,7 +257,7 @@ def render_template(template, out_dir, refreshers, ttl):
             fd, local = tempfile.mkstemp(prefix="secret-", dir=out_dir)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(value.rstrip("\n"))
-            out.append("{file:/etc/box-proxy/" + os.path.basename(local) + "}")
+            out.append("{file:" + mount + "/" + os.path.basename(local) + "}")
         i = end + 1
 
 
@@ -282,38 +300,31 @@ def write_refresher(path, refreshers):
     os.chmod(path, 0o700)
 
 
-def cmd_render(args):
-    """Make the config the container runs: secrets resolved, commands turned
-    into files, journal pointed at the mounted directory."""
-    cfg = load_config(args.config)
-    if args.session:
-        cfg["session"] = args.session
-    elif not cfg.get("session") or cfg["session"] == "auto":
-        cfg["session"] = session_id()
-    os.makedirs(args.dir, mode=0o700, exist_ok=True)
-    os.chmod(args.dir, 0o700)
+MOUNT = "/etc/box-proxy"
+
+
+def render_config(cfg, out_dir, mount=MOUNT):
+    """Resolve a loaded config in place for the container: secrets into files
+    under out_dir (seen as `mount` there), the journal pointed at the mounted
+    directory. Returns the refreshers the `{cmd:...}` rules need."""
+    os.makedirs(out_dir, mode=0o700, exist_ok=True)
+    os.chmod(out_dir, 0o700)
     refreshers = []
     for r in cfg.get("rules") or []:
         if "with" in r:
-            r["with"] = render_template(r["with"], args.dir, refreshers, r.get("ttl", 600))
+            r["with"] = render_template(r["with"], out_dir, refreshers, r.get("ttl", 600), mount)
     journal = cfg.get("journal") or {}
     if journal.get("path"):
         journal["path"] = "/var/journal/" + os.path.basename(journal["path"])
-    args.out = args.out or os.path.join(args.dir, "proxy.json")
-    fd = os.open(args.out, os.O_WRONLY | os.O_CREAT, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        os.fchmod(f.fileno(), 0o600)
-        f.truncate()
-        json.dump(cfg, f, indent=2)
-    script = ""
-    if refreshers:
-        script = os.path.join(args.dir, "refresh.sh")
-        write_refresher(script, refreshers)
+    return refreshers
 
-    # Mint the credentials in parallel: a launch with several {cmd:...} rules
-    # (gcloud, bedrock, gh) used to wait for each in turn, seconds apiece. They
-    # are independent, so the wait is the slowest one, not the sum. The host-side
-    # refresher keeps them current afterwards; this first pass is the fail-fast.
+
+def mint_all(refreshers):
+    """Mint the credentials in parallel: a launch with several {cmd:...} rules
+    (gcloud, bedrock, gh) used to wait for each in turn, seconds apiece. They
+    are independent, so the wait is the slowest one, not the sum. The host-side
+    refresher keeps them current afterwards; this first pass is the fail-fast.
+    Returns an error message, or None."""
     def mint(item):
         cmd, target, _ = item
         temp = target + ".tmp"
@@ -327,12 +338,493 @@ def cmd_render(args):
         os.chmod(target, 0o600)
         return None
 
+    if not refreshers:
+        return None
+    with ThreadPoolExecutor(max_workers=len(refreshers)) as ex:
+        for err in ex.map(mint, refreshers):
+            if err:
+                return err
+    return None
+
+
+def write_private_json(path, cfg):
+    """Write atomically: the addon may reread the file at any moment, and must
+    never see half of it."""
+    fd, temp = tempfile.mkstemp(prefix=".proxy-", suffix=".json",
+                                dir=os.path.dirname(path) or ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o600)
+            json.dump(cfg, f, indent=2)
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
+
+
+def cmd_render(args):
+    """Make the config the container runs: secrets resolved, commands turned
+    into files, journal pointed at the mounted directory. --subdir puts the
+    secrets in a subdirectory of --dir: the first generation `watch` replaces.
+    The digest of the bytes read goes next to it, so the watcher starts from
+    what was rendered, not from whatever the file says by the time it runs."""
+    with open(args.config, "rb") as f:
+        data = f.read()
+    cfg = parse_config(data)
+    if args.session:
+        cfg["session"] = args.session
+    elif not cfg.get("session") or cfg["session"] == "auto":
+        cfg["session"] = session_id()
+    os.makedirs(args.dir, mode=0o700, exist_ok=True)
+    os.chmod(args.dir, 0o700)
+    sub = getattr(args, "subdir", None)
+    out_dir = os.path.join(args.dir, sub) if sub else args.dir
+    refreshers = render_config(cfg, out_dir, f"{MOUNT}/{sub}" if sub else MOUNT)
+    args.out = args.out or os.path.join(args.dir, "proxy.json")
+    write_private_json(args.out, cfg)
+    with open(os.path.join(args.dir, "input.sha256"), "w", encoding="utf-8") as f:
+        f.write(digest(data))
+    script = ""
     if refreshers:
-        with ThreadPoolExecutor(max_workers=len(refreshers)) as ex:
-            for err in ex.map(mint, refreshers):
-                if err:
-                    sys.exit(err)
+        script = os.path.join(out_dir, "refresh.sh")
+        write_refresher(script, refreshers)
+    err = mint_all(refreshers)
+    if err:
+        sys.exit(err)
     print(script)
+
+
+def digest(data):
+    import hashlib
+    return hashlib.sha256(data).hexdigest() if data is not None else ""
+
+
+def journal_dir(path):
+    """The host directory a journal path lands in, the way the launch mounts it."""
+    if not path:
+        return ""
+    return os.path.realpath(os.path.dirname(os.path.abspath(os.path.expanduser(path))))
+
+
+def walk(path):
+    """Every name passed through on the way to the file, one component at a
+    time: each as it sits in its (resolved) parent directory, symlinks
+    included, and the file it ends at. Any of them that lives in a directory
+    the box can write is a name the box can change -- a linked directory in
+    the project counts as much as a linked file."""
+    todo = os.path.abspath(path).split(os.sep)[1:]
+    cur, out, hops = "/", [], 0
+    while todo:
+        part = todo.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = os.path.dirname(cur)
+            continue
+        nxt = os.path.join(cur, part)
+        out.append(nxt)
+        if os.path.islink(nxt) and hops < 40:
+            hops += 1
+            target = os.readlink(nxt)
+            if target.startswith("/"):
+                cur = "/"
+            todo = target.split(os.sep) + todo
+            continue
+        cur = nxt
+    if cur not in out:
+        out.append(cur)
+    return out
+
+
+def link_chain(path):
+    """The config and each symlink on the way to it: the names whose
+    directories decide what the config says."""
+    hops = [p for p in walk(path) if os.path.islink(p)]
+    real = os.path.realpath(path)
+    return [os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(path))),
+                         os.path.basename(path))] + hops + [real]
+
+
+def _ident(path):
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+def exposure(path, writable):
+    """Why the box could change this config: each name on the way to it that
+    sits inside a directory the box mounts read-write. Compared by inode, not
+    by spelling, so case-insensitive file systems and linked mount sources
+    can't hide a match."""
+    roots = {}
+    for w in writable:
+        ident = _ident(w) if w else None
+        if ident:
+            roots[ident] = os.path.realpath(w)
+    found, real = [], os.path.realpath(path)
+    for name in walk(path):
+        d = os.path.dirname(name)
+        while True:
+            root = roots.get(_ident(d))
+            if root:
+                what = "the config" if name == real else f"{name}, on the way to it,"
+                found.append(f"{what} is inside {root}, which the box can write")
+                break
+            if d == "/":
+                break
+            d = os.path.dirname(d)
+    try:
+        links = os.stat(path).st_nlink
+    except OSError:
+        links = 1
+    if links > 1:
+        found.append(f"the config has {links} hard links, and one could be where the box can write")
+    return found
+
+
+def cmd_exposure(args):
+    for line in exposure(args.config, args.writable):
+        print(line)
+
+
+def die_with_parent():
+    """Linux: a refresher whose watcher is killed outright gets SIGTERM, which
+    its trap passes to its loops. Elsewhere the watcher's own exit covers it."""
+    if sys.platform.startswith("linux"):
+        try:
+            import ctypes
+            ctypes.CDLL(None, use_errno=True).prctl(1, 15)  # PR_SET_PDEATHSIG, SIGTERM
+        except (OSError, AttributeError):
+            pass
+
+
+class InotifyWatch:
+    """Linux: wake on changes to the directories holding the config and each
+    symlink on the way to it, so a save is seen at once without polling.
+    Directories, not the file: editors save by renaming a new file over the old
+    one, which a watch on the old inode would never report."""
+
+    # MODIFY ATTRIB CLOSE_WRITE MOVED_FROM MOVED_TO CREATE DELETE DELETE_SELF MOVE_SELF
+    MASK = 0x2 | 0x4 | 0x8 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800
+    LOST = 0x4000 | 0x8000  # Q_OVERFLOW, IGNORED: events lost, or a watch gone
+
+    def __init__(self, path):
+        import ctypes
+        import ctypes.util
+        self.ctypes = ctypes
+        self.libc = ctypes.CDLL(ctypes.util.find_library("c") or None, use_errno=True)
+        self.fd = self.libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+        if self.fd < 0:
+            raise OSError(ctypes.get_errno(), "inotify_init1 failed")
+        self.path = path
+        self.dirs = {}  # directory -> watch descriptor
+        self.names = set()
+        self.rewatch()
+        if not self.dirs:
+            os.close(self.fd)
+            raise OSError(ctypes.get_errno(), "inotify_add_watch failed")
+
+    def rewatch(self):
+        """Follow the chain to wherever it points now (dotfile managers keep
+        the real file elsewhere), and drop directories it left."""
+        want = {}
+        for hop in link_chain(self.path):
+            want.setdefault(os.path.dirname(hop), set()).add(os.path.basename(hop))
+        for d in list(self.dirs):
+            if d not in want:
+                self.libc.inotify_rm_watch(self.fd, self.dirs.pop(d))
+        for d in want:
+            if d not in self.dirs:
+                wd = self.libc.inotify_add_watch(self.fd, os.fsencode(d), self.MASK)
+                if wd >= 0:
+                    self.dirs[d] = wd
+        self.names = {n for names in want.values() for n in names}
+
+    def wait(self, timeout):
+        import select
+        import struct
+        r, _, _ = select.select([self.fd], [], [], timeout)
+        if not r:
+            return False
+        hit = False
+        while True:
+            try:
+                data = os.read(self.fd, 65536)
+            except BlockingIOError:
+                break
+            i = 0
+            while i + 16 <= len(data):
+                wd, mask, _, size = struct.unpack_from("iIII", data, i)
+                name = data[i + 16:i + 16 + size].rstrip(b"\0")
+                i += 16 + size
+                if mask & self.LOST or mask & (0x400 | 0x800):
+                    # The watched directory went (or events were dropped): its
+                    # descriptor is dead, so forget it and look again.
+                    for d, w in list(self.dirs.items()):
+                        if w == wd or mask & 0x4000:
+                            if mask & 0x800:  # moved: the watch lives on, elsewhere
+                                self.libc.inotify_rm_watch(self.fd, w)
+                            del self.dirs[d]
+                    hit = True
+                elif os.fsdecode(name) in self.names:
+                    hit = True
+        if hit:
+            self.rewatch()
+        return hit
+
+
+class PollWatch:
+    """Elsewhere (macOS): look once a second. One stat is all it costs."""
+
+    def __init__(self, path, interval=1.0):
+        self.path, self.interval = path, interval
+        self.last = self.stamp()
+
+    def stamp(self):
+        try:
+            st = os.stat(self.path)
+            return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def wait(self, timeout):
+        time.sleep(self.interval if timeout is None else min(timeout, self.interval))
+        now = self.stamp()
+        changed, self.last = now != self.last, now
+        return changed
+
+
+def make_watch(path):
+    if sys.platform.startswith("linux"):
+        try:
+            return InotifyWatch(path)
+        except (OSError, AttributeError):
+            pass
+    return PollWatch(path)
+
+
+class Reloader:
+    """Keeps a launch's proxy in step with its config file: renders each saved
+    edit into a fresh generation directory, swaps proxy.json over to it,
+    restarts the credential refresher and tells the proxy container to reread.
+    A bad edit is logged and changes nothing; what the box runs stays.
+
+    A generation directory per edit, not the launch directory again: secret
+    files are numbered, and an edit can make secret-0 a different command's
+    token while the old config still points at it."""
+
+    GRACE = 60  # seconds an old generation outlives the switch away from it
+
+    def __init__(self, config, out_dir, session, container=None, ctr=(),
+                 journal="", gen=0, writable=(), log=None):
+        self.config, self.dir, self.session = config, out_dir, session
+        self.container, self.ctr = container, list(ctr)
+        self.journal = journal
+        self.writable = list(writable)
+        # The route to the file as launched: with the check on, a different
+        # route mid-session needs a relaunch, wherever it leads.
+        self.route = walk(config)
+        self.gen = gen
+        self.log = log or self._stderr
+        self.refresher = None
+        self.retired = []  # (directory, when it may go)
+        self.fake_env = self._fake_env(os.path.join(out_dir, "proxy.json"))
+        # What render read; without its note, what the file says now.
+        try:
+            with open(os.path.join(out_dir, "input.sha256"), encoding="utf-8") as f:
+                self.last = f.read().strip()
+        except OSError:
+            self.last = digest(self._read())
+        self.rejected = False
+
+    @staticmethod
+    def _stderr(msg):
+        sys.stderr.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+        sys.stderr.flush()
+
+    @staticmethod
+    def _fake_env(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                cfg = json.load(f)
+        except (OSError, ValueError):
+            return set()
+        return {n for r in cfg.get("rules") or [] for n in r.get("fake_env", [])}
+
+    def _read(self):
+        try:
+            with open(self.config, "rb") as f:
+                return f.read()
+        except OSError:
+            return None
+
+    def start_refresher(self, script):
+        # Its own session, so stopping it takes its loops and sleeps along.
+        self.refresher = subprocess.Popen(["sh", script], stdin=subprocess.DEVNULL,
+                                          start_new_session=True, preexec_fn=die_with_parent)
+
+    def stop_refresher(self):
+        p, self.refresher = self.refresher, None
+        if not p or p.poll() is not None:
+            return
+        for signum in (15, 9):
+            with contextlib.suppress(OSError):
+                os.killpg(p.pid, signum)
+            try:
+                p.wait(5)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+
+    def check(self, saved=False):
+        """Reload if the file's content moved since the last look (a touch, or
+        a save without changes, is not an edit). `saved`: the file was just
+        written, so an edit rejected before is tried again even if unchanged,
+        e.g. after a credential command failed for a moment."""
+        data = self._read()
+        now = digest(data)
+        if now == self.last and not (saved and self.rejected):
+            return False
+        self.last = now
+        if data is None:
+            self.log(f"box-proxy: {self.config} is gone; keeping the current config")
+            return False
+        self.rejected = not self.reload(data)
+        return not self.rejected
+
+    def _reject(self, gdir, why):
+        shutil.rmtree(gdir, ignore_errors=True)
+        why = str(why).removeprefix("box-proxy: ")
+        self.log(f"box-proxy: rejected the edit to {self.config}; "
+                 f"keeping the current config: {why} (save again to retry)")
+        return False
+
+    def reload(self, data):
+        gen = self.gen + 1
+        gdir = os.path.join(self.dir, f"gen-{gen}")
+        try:
+            # Checked on every reload, not just at launch: a link retargeted
+            # mid-session could hand the config to the box. There is nobody
+            # to ask here, so the answer is no.
+            exposed = exposure(self.config, self.writable)
+            if self.writable and walk(self.config) != self.route:
+                exposed = exposed or [f"the config now resolves to {os.path.realpath(self.config)}"
+                                      " through a different path than at launch"]
+            if exposed:
+                return self._reject(gdir, "; ".join(exposed)
+                                    + "; relaunch to be asked about it")
+            cfg = parse_config(data)
+            want = journal_dir((cfg.get("journal") or {}).get("path"))
+            if want and want != self.journal:
+                return self._reject(gdir, f"the journal directory is mounted at launch "
+                                    f"({self.journal or 'none'}); {want} needs a restart")
+            cfg["session"] = self.session
+            refreshers = render_config(cfg, gdir, f"{MOUNT}/gen-{gen}")
+            err = mint_all(refreshers)
+            if err:
+                return self._reject(gdir, err)
+            script = ""
+            if refreshers:
+                script = os.path.join(gdir, "refresh.sh")
+                write_refresher(script, refreshers)
+            write_private_json(os.path.join(self.dir, "proxy.json"), cfg)
+        except SystemExit as e:  # the validators exit with the reason
+            return self._reject(gdir, e.code)
+        except Exception as e:  # anything else: still keep what runs
+            return self._reject(gdir, f"{type(e).__name__}: {e}")
+        old = os.path.join(self.dir, f"gen-{self.gen}")
+        self.gen = gen
+        self.stop_refresher()
+        if script:
+            try:
+                self.start_refresher(script)
+            except OSError as e:
+                self.log(f"box-proxy: could not start the credential refresher: {e}")
+        self.signal()
+        self.retired.append((old, time.monotonic() + self.GRACE))
+        allow = cfg.get("allow")
+        allow = allow if isinstance(allow, str) else ", ".join(allow) or "none"
+        self.log(f"box-proxy: reloaded {self.config}: "
+                 f"{len(cfg.get('rules') or [])} rule(s), allow {allow}")
+        new = {n for r in cfg.get("rules") or [] for n in r.get("fake_env", [])} - self.fake_env
+        if new:
+            self.log("box-proxy: fake_env is only set when the box starts; for "
+                     + ", ".join(sorted(new))
+                     + " export box-proxy-placeholder inside the box, or restart it")
+        return True
+
+    def signal(self):
+        """Ask the proxy to reread now; it also notices by itself within seconds."""
+        if not (self.container and self.ctr):
+            return
+        try:
+            p = subprocess.run(self.ctr + ["kill", "--signal", "HUP", self.container],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               timeout=30)
+            why = (p.stderr or "").strip() or f"exit {p.returncode}"
+            ok = p.returncode == 0
+        except (OSError, subprocess.TimeoutExpired) as e:
+            why, ok = str(e), False
+        if not ok:
+            self.log(f"box-proxy: could not signal {self.container} ({why}); "
+                     "it rereads its config within seconds anyway")
+
+    def sweep(self, now=None):
+        """Remove the generations whose grace ran out; the next deadline, if any."""
+        now = time.monotonic() if now is None else now
+        keep = []
+        for d, when in self.retired:
+            if when <= now:
+                shutil.rmtree(d, ignore_errors=True)
+            else:
+                keep.append((d, when))
+        self.retired = keep
+        return min((w for _, w in keep), default=None)
+
+
+def cmd_watch(args):
+    """Keep a launch's proxy in step with its config file until told to stop,
+    or until the launch that started it is gone."""
+    import signal as sig
+    ctr = args.ctr[1:] if args.ctr[:1] == ["--"] else args.ctr
+    parent = os.getppid()
+    tick = float(os.environ.get("BOX_PROXY_WATCH_TICK") or 10)
+    # Watching before the first read, so no save falls between the two.
+    watch = make_watch(args.config)
+    rl = Reloader(args.config, args.dir, args.session, args.container, ctr,
+                  args.journal_dir, gen=args.gen, writable=args.writable)
+
+    def stop(*_):
+        rl.stop_refresher()
+        os._exit(0)
+
+    # Handlers before the refresher exists, so no stop can orphan it.
+    for s in (sig.SIGTERM, sig.SIGINT, sig.SIGHUP):
+        sig.signal(s, stop)
+    try:
+        if args.refresh:
+            rl.start_refresher(args.refresh)
+        while os.getppid() == parent:
+            deadline = rl.sweep()
+            # Bounded, whatever the watch: a directory inotify stopped hearing,
+            # or a filesystem that sends no events, still gets looked at.
+            timeout = tick if deadline is None else min(max(deadline - time.monotonic(), 0), tick)
+            saved = watch.wait(timeout)
+            if not saved and hasattr(watch, "rewatch"):
+                watch.rewatch()  # a directory that came back gets its watch again
+            if saved:
+                # An editor saves in steps; let it finish before reading.
+                while watch.wait(0.3):
+                    pass
+            try:
+                rl.check(saved=saved)
+            except Exception as e:  # one bad pass must not end the watching
+                rl.log(f"box-proxy: watching {args.config} hit {type(e).__name__}: {e}")
+    finally:
+        rl.stop_refresher()
 
 
 def cmd_run(args):
@@ -391,7 +883,31 @@ def main(argv=None):
     render.add_argument("--dir", required=True)
     render.add_argument("--out", default=None)
     render.add_argument("--session", default=None)
+    render.add_argument("--subdir", default=None,
+                        help="put the secrets in this subdirectory of --dir")
     render.set_defaults(func=cmd_render)
+
+    watch = sub.add_parser("watch", help="reload a launch's proxy when its config changes")
+    watch.add_argument("--config", required=True)
+    watch.add_argument("--dir", required=True, help="the directory render wrote")
+    watch.add_argument("--session", required=True)
+    watch.add_argument("--gen", type=int, default=0,
+                       help="the generation render wrote (its --subdir is gen-N)")
+    watch.add_argument("--refresh", default="", help="the refresher render printed")
+    watch.add_argument("--journal-dir", default="",
+                       help="the journal directory the launch mounted")
+    watch.add_argument("--container", default=None, help="the proxy container to signal")
+    watch.add_argument("--writable", action="append", default=[],
+                       help="a host path the box mounts read-write (repeatable); an edit "
+                            "that puts the config inside one is refused")
+    watch.add_argument("ctr", nargs=argparse.REMAINDER,
+                       help="after --: the container CLI, e.g. -- podman")
+    watch.set_defaults(func=cmd_watch)
+
+    exp = sub.add_parser("exposure", help="say why the box could change a config")
+    exp.add_argument("--config", required=True)
+    exp.add_argument("writable", nargs="*", help="host paths the box mounts read-write")
+    exp.set_defaults(func=cmd_exposure)
 
     ca = sub.add_parser("ca", help="print the CA certificate to trust in the box")
     ca.add_argument("--confdir", default=os.environ.get("BOX_PROXY_CONFDIR", CONFDIR))

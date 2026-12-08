@@ -31,15 +31,21 @@ command and takes its stdout, cached for `ttl` seconds (default 600) so a token
 that expires mid-launch is minted again without touching the box. `replace` is
 optional: without it the header's whole value becomes `with`.
 
+The config can change under a running proxy: the host's watcher rewrites it
+atomically and sends SIGHUP, and traffic rechecks it every few seconds in case
+the signal is lost. A file that can't be read keeps the config in force.
+
 A `respond` rule never reaches the upstream. It exists for the credential
 dances a client insists on doing: hand it an identity with a token endpoint we
 own and a syntactically valid answer, and the real secret never enters its
 process.
 """
 
+import asyncio
 import fnmatch
 import json
 import os
+import signal
 import subprocess
 import threading
 import time
@@ -96,6 +102,12 @@ class Creds:
             with self.lock:
                 self.cache[expr] = (time.monotonic(), value)
             return value
+
+    def clear(self):
+        """Forget cached values: a reloaded config names new files."""
+        with self.lock:
+            self.cache.clear()
+            self.stamps.clear()
 
     def _file(self, path):
         """Read on every call unless the file has not moved: the refresher
@@ -252,6 +264,8 @@ class Parser:
 
 
 class BoxProxy:
+    RECHECK = 5.0  # seconds between looks at the config without a signal
+
     def __init__(self):
         self.cfg = {}
         self.allow = []
@@ -261,6 +275,10 @@ class BoxProxy:
         self.calls = None
         self.finishers = {}
         self.streaming = set()
+        self.path = None
+        self.reloadable = False
+        self.stamp = None
+        self.checked = 0.0
 
     def load(self, loader):
         # Shared by host and container launches; deny before dialing upstream.
@@ -268,29 +286,124 @@ class BoxProxy:
         path = os.environ.get("BOX_PROXY_CONFIG")
         if not path:
             raise RuntimeError("box-proxy: BOX_PROXY_CONFIG is not set")
+        # A standalone `box-proxy run` hands over a private copy and it goes
+        # now; a launch's rendered config stays, and its watcher rewrites it.
+        self.path = path
+        self.reloadable = os.environ.get("BOX_PROXY_CONFIG_TEMP") != path
+        # Until `running` installs the reload, a SIGHUP from the host's watcher
+        # must not kill the proxy, as it would a process that isn't PID 1
+        # (under an init wrapper, or a runtime that adds one). A standalone
+        # `box-proxy run` has no watcher: there SIGHUP keeps ending it, as
+        # closing its terminal should.
         try:
+            signal.signal(signal.SIGHUP, signal.SIG_IGN if self.reloadable else signal.SIG_DFL)
+        except (ValueError, OSError, AttributeError):
+            pass  # not the main thread, or no SIGHUP here
+        try:
+            self.stamp = self._stamp()
             with open(path, encoding="utf-8") as f:
-                self.cfg = json.load(f)
+                cfg = json.load(f)
         finally:
-            if os.environ.get("BOX_PROXY_CONFIG_TEMP") == path:
+            if not self.reloadable:
                 os.unlink(path)
-        allow = self.cfg.get("allow")
+        self._apply(cfg)
+        log(f"box-proxy: session {self.cfg.get('session')}, "
+            f"{len(self.rules)} rule(s), allow {self._reach()}")
+
+    def running(self):
+        """The host's watcher sends SIGHUP after it rewrites the config."""
+        if not self.reloadable:
+            return
+        try:
+            asyncio.get_running_loop().add_signal_handler(signal.SIGHUP, self.reload)
+        except (NotImplementedError, RuntimeError, ValueError) as e:
+            log(f"box-proxy: no SIGHUP reload ({e}); checking the config every "
+                f"{self.RECHECK:g}s instead")
+
+    def _stamp(self):
+        st = os.stat(self.path)
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+    def _apply(self, cfg):
+        """Swap in a config whole, or raise and change nothing. Every field is
+        checked before any is assigned: a half-applied config could be a
+        looser one. Hooks and the SIGHUP handler all run on the event loop, so
+        no request sees half of one config and half of another."""
+        if not isinstance(cfg, dict):
+            raise ValueError("the config is not a JSON object")
+        allow = cfg.get("allow")
+        if not (allow in ("all", "*", "none", None) or (
+                isinstance(allow, list) and all(isinstance(p, str) and p for p in allow))):
+            raise ValueError(f'"allow": {allow!r} is not "all", "none" or a list of hosts')
+        rules = cfg.get("rules") or []
+        if not isinstance(rules, list) or not all(
+                isinstance(r, dict) and isinstance(r.get("host"), str) and r["host"]
+                for r in rules):
+            raise ValueError('"rules" must be a list of objects, each with a "host"')
+        journal = cfg.get("journal") or {}
+        if not isinstance(journal, dict):
+            raise ValueError('"journal" must be an object')
+        path = journal.get("path")
+        if path is not None and not (isinstance(path, str) and path):
+            raise ValueError('"journal": "path" must name a file')
+        if not all(isinstance(p, str) for p in journal.get("calls") or []):
+            raise ValueError('"journal": "calls" must be a list of host globs')
+        if not path:
+            calls = None
+        elif self.calls and self.calls.path == os.path.expanduser(path):
+            calls = self.calls
+        else:
+            calls = Calls(path, cfg.get("session") or "unknown")
+        self.cfg = cfg
         # "all" is the box's normal, unfiltered network; "none" is offline;
         # a list is the only internet the box has.
         self.allow_all = allow in ("all", "*")
         self.allow = [] if allow in ("all", "*", "none", None) else allow
-        self.rules = self.cfg.get("rules") or []
-        self.journal = self.cfg.get("journal") or {}
-        if self.journal.get("path"):
-            self.calls = Calls(self.journal["path"], self.cfg.get("session") or "unknown")
+        self.rules = rules
+        self.journal = journal
+        self.calls = calls
+
+    def _reach(self):
         if self.allow_all:
-            reach = "everything"
-        elif not self.allow:
-            reach = "nothing"
-        else:
-            reach = ", ".join(self.allow)
-        log(f"box-proxy: session {self.cfg.get('session')}, "
-            f"{len(self.rules)} rule(s), allow {reach}")
+            return "everything"
+        return ", ".join(self.allow) if self.allow else "nothing"
+
+    def reload(self):
+        """Reread the config; a file that can't be read or makes no sense
+        keeps the current one, so a reload can never open the proxy up."""
+        try:
+            stamp = self._stamp()
+            with open(self.path, encoding="utf-8") as f:
+                cfg = json.load(f)
+            if cfg == self.cfg:
+                self.stamp = stamp
+                return
+            self._apply(cfg)
+        except Exception as e:
+            # Marked as seen: the same bad file isn't reread on every request.
+            if "stamp" in locals():
+                self.stamp = stamp
+            log(f"box-proxy: reload failed, keeping the current config: {e}")
+            return
+        self.stamp = stamp
+        CREDS.clear()
+        log(f"box-proxy: reloaded, {len(self.rules)} rule(s), allow {self._reach()}")
+
+    def _recheck(self):
+        """The fallback for a signal that never came (a runtime that doesn't
+        pass it on): a stat every few seconds, on traffic only."""
+        if not self.reloadable:
+            return
+        now = time.monotonic()
+        if now - self.checked < self.RECHECK:
+            return
+        self.checked = now
+        try:
+            if self._stamp() == self.stamp:
+                return
+        except OSError:
+            return
+        self.reload()  # never raises: a failure keeps the config in force
 
     def allowed(self, host):
         if self.allow_all:
@@ -310,6 +423,7 @@ class BoxProxy:
         return None
 
     def _check_destination(self, flow):
+        self._recheck()
         host = flow.request.host
         # Host is client-controlled; only the routed destination may get a key.
         claimed = flow.request.pretty_host

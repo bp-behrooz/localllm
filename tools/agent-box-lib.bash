@@ -1610,6 +1610,55 @@ _box_vol() {
   printf '%s' "$spec${opt:+:$opt}"
 }
 
+# _box_confirm: after a warning, ask whether to go ahead. Anything but y, or no
+# terminal to ask on (BOX_TTY stands in for one in tests), stops the launch.
+_box_confirm() {
+  local reply
+  printf 'Continue anyway? [y/N] ' >&2
+  { read -r reply <"${BOX_TTY:-/dev/tty}"; } 2>/dev/null || reply=n
+  case $reply in
+  [yY]*) ;;
+  *)
+    echo "error: stopped; nothing was started" >&2
+    exit 1
+    ;;
+  esac
+}
+
+# The host paths the box gets read-write, from the --volume flags so far.
+_box_writable_paths() {
+  local i=0 spec src opts arg
+  BOX_WRITABLE=()
+  for arg in ${BOX_RUN_ARGS[@]+"${BOX_RUN_ARGS[@]}"}; do
+    if [[ $i == 1 ]]; then
+      i=0 spec=$arg src=${arg%%:*}
+      # SRC:DST[:OPTS]; named volumes aren't host paths
+      [[ $src == /* ]] || continue
+      opts=${spec#*:}
+      [[ $opts == *:* ]] && opts=${opts#*:} || opts=
+      [[ ,$opts, == *,ro,* ]] || BOX_WRITABLE+=("$src")
+    elif [[ $arg == --volume || $arg == -v ]]; then
+      i=1
+    fi
+  done
+}
+
+# Running from $HOME, or above it, hands the box your whole home read-write:
+# dotfiles, keys, shell startup files, the proxy config. Ask first.
+_box_home_check() {
+  local here home
+  here="$(pwd -P)"
+  home="$(cd "$HOME" 2>/dev/null && pwd -P)" || return 0
+  [[ $home/ == "$here"/* || $here == / ]] || return 0
+  echo "warning: the box mounts $here read-write, and that holds your home" >&2
+  echo "         directory ($home): it could change your dotfiles, keys and shell" >&2
+  echo "         startup files, and run commands the next time you open a shell." >&2
+  echo "         Start it from a project directory instead." >&2
+  _box_confirm
+  # The proxy config's own warning would be this one again; it doesn't re-ask.
+  BOX_HOME_CONFIRMED=1
+}
+
 # ------------------------------------------------------------------ proxy -----
 _box_proxy_enabled() {
   case "$(box_knob PROXY 1)" in 0 | no) return 1 ;; esac
@@ -1665,6 +1714,22 @@ _box_proxy_start() {
   fi
   case $cfg in '~/'*) cfg="$HOME/${cfg#\~/}" ;; esac
   [[ -f $cfg ]] || _box_proxy_no_config "$cfg"
+  # A config the box can write is a way for it to run commands on the host
+  # ({cmd:...}) and to open its own allow-list: say so and ask.
+  local exposed w
+  _box_writable_paths
+  exposed="$("$BOX_LIB_DIR/box-proxy" exposure --config "$cfg" ${BOX_WRITABLE[@]+"${BOX_WRITABLE[@]}"})" || exit 1
+  if [[ -n $exposed ]]; then
+    echo "warning: the box could rewrite its proxy config, $cfg:" >&2
+    while IFS= read -r w; do echo "           $w" >&2; done <<<"$exposed"
+    echo "         Its {cmd:...} rules run on this host, and its allow-list is the" >&2
+    echo "         box's whole network. Keep the config outside the project." >&2
+    if [[ -n ${BOX_HOME_CONFIRMED-} ]]; then
+      echo "         (going ahead: you said yes to the home directory above)" >&2
+    else
+      _box_confirm
+    fi
+  fi
   _box_ca_ensure
   local want have
   want="$(_box_ca_stamp)"
@@ -1702,7 +1767,7 @@ print(a if isinstance(a, str) else ", ".join(map(str, a or [])))' "$cfg")" || ex
   # command it prints.
   [[ "$(box_knob PROXY_PRINT)" == 1 ]] || _box_at_exit "rm -rf '$dir'"
   script="$("$BOX_LIB_DIR/box-proxy" render --config "$cfg" --dir "$dir" \
-    --out "$dir/proxy.json" --session "$BOX_SESSION")" || {
+    --out "$dir/proxy.json" --session "$BOX_SESSION" --subdir gen-0)" || {
     echo "error: --proxy: could not render $cfg" >&2
     exit 1
   }
@@ -1713,13 +1778,26 @@ c = json.load(open(sys.argv[1]))
 print(" ".join(sorted({name for r in c.get("rules") or [] for name in r.get("fake_env", [])})))' "$dir/proxy.json")" || exit 1
   IFS=' ' read -ra BOX_FAKE_ENV <<<"$fake_env"
   cp "$BOX_LIB_DIR/box-proxy-addon.py" "$dir/addon.py"
-  local refresh=
-  if [[ -n $script ]]; then
-    sh "$script" </dev/null >>"$dir/refresh.log" 2>&1 &
-    refresh=$!
-    _box_at_exit "kill $refresh 2>/dev/null; pkill -P $refresh 2>/dev/null"
-  fi
   name="$BOX_NAME_PREFIX-proxy-$$"
+  # The watcher runs the credential refresher and follows edits to the config:
+  # each save is validated, rendered into a new generation and the proxy told
+  # to reread it (SIGHUP). What it did, or why it refused, goes to its log.
+  # Inherited descriptors closed: a long-lived process has no business holding
+  # anyone's pipe open (bats waits on fd 3).
+  # It refuses an edit that puts the config where the box can write -- unless
+  # you already said yes to that at launch.
+  local watcher watch_args=()
+  if [[ -z $exposed ]]; then
+    for w in ${BOX_WRITABLE[@]+"${BOX_WRITABLE[@]}"}; do watch_args+=(--writable "$w"); done
+  fi
+  "$BOX_LIB_DIR/box-proxy" watch --config "$cfg" --dir "$dir" \
+    --session "$BOX_SESSION" --refresh "$script" --journal-dir "$journal_dir" \
+    ${watch_args[@]+"${watch_args[@]}"} \
+    --container "$name" -- "${BOX_CTR[@]}" </dev/null >>"$dir/watch.log" 2>&1 \
+    3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+  watcher=$!
+  _box_at_exit "kill $watcher 2>/dev/null"
+  echo "==> proxy: edits to $cfg apply live; log in $dir/watch.log" >&2
   _box_at_exit "${BOX_CTR[*]} rm -f '$name' >/dev/null 2>&1"
   image="$(box_knob PROXY_IMAGE docker.io/mitmproxy/mitmproxy:12.3.1)"
   local mitm="${BOX_PROXY_CONFDIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-box/mitm}"
@@ -2357,6 +2435,7 @@ box_run_args() {
   _box_gh_env
   _box_profile
 
+  _box_home_check
   mkdir -p "$BOX_HOME"
   # trailing '-' so GNU tr doesn't read "_.-\n" as a (reversed) range
   BOX_RUN_NAME="$BOX_NAME_PREFIX-$(basename "$PWD" | tr -c 'a-zA-Z0-9_.\n-' '-')-$$"

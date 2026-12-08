@@ -290,7 +290,12 @@ through the proxy, which injects credentials only over HTTPS. Each rule's
 
 Create `~/.box.default.proxy.json` (or `~/.box.<profile>.proxy.json`). See the
 [proxy guide](proxy.md) for a complete example covering localllm, OpenCode Go,
-BigQuery, and GitHub, plus credential setup and rule options.
+BigQuery, and GitHub, plus credential setup and rule options. Edits to the
+file apply to running boxes ([what can't](proxy.md#editing-the-config-while-a-box-runs)).
+
+A launch whose proxy config the box could write, or one started from `$HOME`
+or above, warns and asks first; without a terminal to ask on (CI, a pipe) it
+stops. Details in the [proxy guide](proxy.md#keep-the-config-where-the-box-cant-write).
 
 `--no-fence` keeps the proxy but permits direct network access. `--no-proxy`
 disables both defaults and opts back into real-token forwarding.

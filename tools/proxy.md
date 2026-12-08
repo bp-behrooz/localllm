@@ -129,6 +129,60 @@ Storage clients also need `bigquerystorage.googleapis.com` allowed and its own
 token rule. Keep Google credential rules scoped to exact hosts, never
 `*.googleapis.com`.
 
+## Editing the config while a box runs
+
+Save the config and the running proxy picks it up; no restart. A watcher on the
+host (inotify on Linux, a once-a-second check elsewhere, and a look every ten
+seconds either way) validates the new file, renders it, mints its `{cmd:...}`
+credentials and sends the proxy container SIGHUP. The proxy also rechecks the
+file every few seconds while it carries traffic, in case a signal is lost.
+Requests already in flight finish under the old config.
+
+A file that fails validation, or a credential that can't be minted, changes
+nothing: the box keeps running on the last good config. Save again to retry,
+even without changes (after `gcloud auth login`, say). The watcher logs each
+result, and the refresher's failures, to `watch.log` in the launch's state
+directory, `~/.local/state/agent-box/proxy/<session>/watch.log`. The launch
+prints the path, and the directory goes when the box exits.
+
+```
+2026-12-08 06:42:10 box-proxy: reloaded /home/me/.box.default.proxy.json: 4 rule(s), allow ...
+2026-12-08 06:43:02 box-proxy: rejected the edit to /home/me/...; keeping the current config: ... (save again to retry)
+```
+
+`allow`, `rules`, credential templates and `journal.calls` apply live. Some
+things are fixed when the box starts:
+
+- `fake_env`: the box's environment is set at launch. A newly declared name is
+  named in the log; export `NAME=box-proxy-placeholder` inside the box, or
+  restart it.
+- The journal directory is mounted at launch. Changing the file name or removing
+  the journal works; a path in another directory, or a journal where the launch
+  had none, is rejected until a restart.
+- `{env:NAME}` reads the environment of the shell that launched the box, so a
+  variable exported later in another terminal is not seen.
+
+### Keep the config where the box can't write
+
+Its `{cmd:...}` rules run on the host and its `allow` list is the box's
+network, so a config the box can edit lets the box run commands on the host.
+The launch warns and asks before starting when the config, or any symlink on
+the way to it, sits inside something the box mounts read-write: the project
+directory, a worktree's git directory, or the box's own home. Without a
+terminal to ask on, it stops. Mid-session the watcher can't ask, so it refuses
+an edit or a retargeted link that would put the config there.
+
+If you answer yes, the box runs with that risk, and later edits are applied
+without this check. With the check on, a config that resolves through a
+different path mid-session (a retargeted link) also waits for a relaunch.
+Hard links can't be traced, so a config with more than one asks too.
+`--docker=host` hands the box the host's engine, which can mount whatever that
+engine's user can read: any file under rootful Docker, your own files under
+rootless podman, the proxy config among them. The check doesn't see that route.
+
+The launch asks the same way when started from `$HOME` or above it: the box
+would get your whole home read-write.
+
 ## Rule reference
 
 - `allow`: host globs, `"all"`, or `"none"`. Disallowed destinations get 403.
@@ -136,7 +190,8 @@ token rule. Keep Google credential rules scoped to exact hosts, never
   and optional `method` wins. A non-empty `host` is required.
 - `fake_env`: required list of client env names on each `with` rule; `[]`
   explicitly requests no placeholders. Names must be valid shell identifiers.
-- `with`: `{env:NAME}` reads an exported host variable once at launch;
+- `with`: `{env:NAME}` reads an exported host variable at launch (and on a
+  live reload, from the launching shell's environment);
   `{name}` reads `box-secret`; `{cmd:...}` runs and refreshes a host command
   every `ttl` seconds (default 600). Empty/unset env values stop the launch.
 - `header`: defaults to `authorization`. The whole value is overwritten unless

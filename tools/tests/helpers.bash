@@ -16,7 +16,9 @@ setup() {
   local v
   for v in $(compgen -v | grep '_BOX_'); do unset "$v"; done
   unset SSH_AUTH_SOCK GH_TOKEN QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY QWENCLOUD_BASE_URL
-  cd "$BATS_TEST_TMPDIR" || return
+  # A project of its own, beside $HOME: a launch from above $HOME stops to ask.
+  mkdir -p "$BATS_TEST_TMPDIR/work"
+  cd "$BATS_TEST_TMPDIR/work" || return
 }
 
 as_linux() { export FAKE_UNAME_S=Linux FAKE_UNAME_R=6.12.0-arch1-1; }

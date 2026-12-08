@@ -92,6 +92,7 @@ node_pin_run() {
 }
 
 @test "image: the agent's node launcher is pinned to the image's node" {
+  cd "$BATS_TEST_TMPDIR"
   load_lib
   mkdir bin real
   printf '#!/usr/bin/env node\nconsole.log(1)\n' >real/cli.js
@@ -107,6 +108,7 @@ node_pin_run() {
 }
 
 @test "image: a native agent launcher is left alone" {
+  cd "$BATS_TEST_TMPDIR"
   load_lib
   mkdir bin
   printf '\177ELF\002\001\001' >bin/agy
@@ -1315,6 +1317,7 @@ PY
 
 # -------------------------------------------------------------------- wt -----
 @test "wt: add, merge and rm under <parent>/<WT_DIR>/<project>/<slug>" {
+  cd "$BATS_TEST_TMPDIR"
   make_repo myproj
   echo "SECRET=1" >myproj/.env
   cd myproj
@@ -1360,6 +1363,7 @@ PY
 }
 
 @test "wt: ocr --pr fetches PR into worktree and runs ocr-box review against main" {
+  cd "$BATS_TEST_TMPDIR"
   make_repo origin_repo
   git clone -q "$BATS_TEST_TMPDIR/origin_repo" myproj
   # Simulate refs/pull/42/head on origin
@@ -1390,6 +1394,7 @@ PY
 }
 
 @test "wt: -g groups by branch, ls works from the feature root, --repos hits each repo" {
+  cd "$BATS_TEST_TMPDIR"
   make_repo alpha
   make_repo beta
   local dir
@@ -1692,6 +1697,53 @@ EOF
   [[ $status -ne 0 ]]
 }
 
+@test "proxy: a config the box could rewrite stops the launch unless you say yes" {
+  export CL_BOX_RUNTIME=crun
+  proxy_stub
+  echo '{"allow":"all"}' >"$PWD/proxy.json"
+  BOX_TTY=/nonexistent/tty run_box --no-fence --proxy="$PWD/proxy.json" --shell -c true
+  [[ $status -ne 0 && $output == *"could rewrite its proxy config"* ]]
+  [[ $output == *"inside $PWD, which the box can write"* && $output == *"nothing was started"* ]]
+  [[ ! -f $FAKE_DIR/proxy.args ]]
+  BOX_TTY=<(echo n) run_box --no-fence --proxy="$PWD/proxy.json" --shell -c true
+  [[ $status -ne 0 ]]
+  # Through a link from outside, too: the file is what the box can reach.
+  ln -s "$PWD/proxy.json" "$HOME/.box.default.proxy.json"
+  BOX_TTY=/nonexistent/tty run_box --no-fence --proxy --shell -c true
+  [[ $status -ne 0 && $output == *"could rewrite its proxy config"* ]]
+  BOX_TTY=<(echo y) run_box --no-fence --proxy="$PWD/proxy.json" --shell -c true
+  [[ $status -eq 0 ]]
+  [[ -f $FAKE_DIR/proxy.args ]]
+  # Outside every writable mount: no question asked.
+  rm "$HOME/.box.default.proxy.json"
+  echo '{"allow":"all"}' >"$HOME/.box.default.proxy.json"
+  BOX_TTY=/nonexistent/tty run_box --no-fence --proxy --shell -c true
+  [[ $status -eq 0 && $output != *"could rewrite"* ]]
+}
+
+@test "launch: from \$HOME or above it, the box asks before taking the whole home" {
+  export CL_BOX_RUNTIME=crun
+  cd "$HOME"
+  BOX_TTY=/nonexistent/tty run_box --shell -c true
+  [[ $status -ne 0 && $output == *"holds your home"* && $output == *"nothing was started"* ]]
+  cd "$BATS_TEST_TMPDIR"
+  BOX_TTY=/nonexistent/tty run_box --shell -c true
+  [[ $status -ne 0 && $output == *"holds your home"* ]]
+  BOX_TTY=<(echo y) run_box --shell -c true
+  [[ $status -eq 0 ]]
+  # With the proxy config in that home, one question covers both.
+  proxy_stub
+  echo '{"allow":"all"}' >"$HOME/.box.default.proxy.json"
+  cd "$HOME"
+  BOX_TTY=<(echo y) run_box --no-fence --proxy --shell -c true
+  [[ $status -eq 0 && $output == *"could rewrite its proxy config"* ]]
+  [[ $(grep -c 'Continue anyway' <<<"$output") -eq 1 ]]
+  # A project inside home is the normal case.
+  mkdir -p "$HOME/src/app" && cd "$HOME/src/app"
+  BOX_TTY=/nonexistent/tty run_box --shell -c true
+  [[ $status -eq 0 && $output != *"holds your home"* ]]
+}
+
 @test "proxy: a CA missing its key, or an image without the CA, is named as such" {
   export CL_BOX_RUNTIME=crun
   proxy_stub
@@ -1935,18 +1987,21 @@ c["custom_providers"]["localllm"]["api_key"]="legacy-local-key";json.dump(c,open
   proxy_stub
   mkdir -p "$BATS_TEST_TMPDIR/project"
   cd "$BATS_TEST_TMPDIR/project"
-  echo '{"allow":"none","journal":{"path":"logs/calls.jsonl"}}' >proxy.json
-  run_box --proxy=proxy.json --shell -c true
+  # The config outside the project (inside, the launch would stop to ask);
+  # a relative journal path still resolves against the project.
+  local cfg="$BATS_TEST_TMPDIR/proxy.json"
+  echo '{"allow":"none","journal":{"path":"logs/calls.jsonl"}}' >"$cfg"
+  run_box --proxy="$cfg" --shell -c true
   [[ $status -eq 0 && -d $PWD/logs ]]
   grep -qx -- "$PWD/logs:/var/journal" "$FAKE_DIR/proxy.args"
-  echo '{"allow":"none","journal":{"path":"calls.jsonl"}}' >proxy.json
-  run_box --proxy=proxy.json --shell -c true
+  echo '{"allow":"none","journal":{"path":"calls.jsonl"}}' >"$cfg"
+  run_box --proxy="$cfg" --shell -c true
   [[ $status -eq 0 ]]
   grep -qx -- "$PWD:/var/journal" "$FAKE_DIR/proxy.args"
   local path
   for path in '~/calls.jsonl' /calls.jsonl; do
-    printf '{"allow":"none","journal":{"path":"%s"}}' "$path" >proxy.json
-    run_box --proxy=proxy.json --shell -c true
+    printf '{"allow":"none","journal":{"path":"%s"}}' "$path" >"$cfg"
+    run_box --proxy="$cfg" --shell -c true
     [[ $status -ne 0 && $output == *"dedicated directory"* ]]
   done
 }
