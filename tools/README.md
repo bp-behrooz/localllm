@@ -221,8 +221,10 @@ when it exits, so `claude-box --profile db` is the whole command:
 Both get `$BOX_HOOK_DIR`, a private directory for this launch, deleted after
 `.down`. Keep a hook's secrets in the host keychain with `box-secret set
 NAME` (`get`, `show`, `remove`); `box-secret get NAME` prints it only into
-`$(...)` or a pipe, never to a terminal. For example, a PgBouncer per launch
-holding a password stored with `box-secret set db`:
+`$(...)` or a pipe, never to a terminal. On Linux it prefers `pass` where
+installed (a headless host has no keyring daemon), else `secret-tool`. For
+example, a PgBouncer per launch holding a password stored with
+`box-secret set db`:
 
 ```sh
 # ~/.box.db.env
