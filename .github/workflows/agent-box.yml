@@ -9,10 +9,26 @@ on:
       - "tools/**"
       - ".github/workflows/agent-box.yml"
       - "mise.toml"
-  # weekly, to catch what moves underneath: Ubuntu, npm, podman
+  # daily, to catch what moves underneath: Ubuntu, npm, podman. npm's @latest
+  # moves often, and --rebuild pulls what CI last published — a stale publish
+  # would leave the launch's staleness warning pointing at nothing newer.
   schedule:
-    - cron: "17 4 * * 1"
+    - cron: "17 4 * * *"
   workflow_dispatch:
+
+# One run at a time per ref: the publish pipeline mutates shared registry
+# state, and an older, slower run must not re-push its tags over a newer
+# one's. Never cancel mid-push; a queued run waits its turn.
+concurrency:
+  group: agent-box-${{ github.ref }}
+  cancel-in-progress: false
+
+# Where the images go: agent-box/ from the default branch (what launches pull),
+# agent-box-dev/ from a manual run on any other branch, to try the pipeline
+# without touching the real tags. Try a dev image with
+# BOX_REGISTRY=ghcr.io/<owner>/agent-box-dev.
+env:
+  BOX_NS: ${{ github.ref_name == github.event.repository.default_branch && 'agent-box' || 'agent-box-dev' }}
 
 jobs:
   stubs:
@@ -23,7 +39,7 @@ jobs:
         os: [ubuntu-26.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
         with:
           install_args: bats
@@ -35,7 +51,7 @@ jobs:
   podman:
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
         with:
           install_args: bats
@@ -43,3 +59,124 @@ jobs:
       - run: bats tools/tests/integration.bats
         env:
           BOX_IT: 1
+
+  # The generic box images (base + agent, no machine state) to ghcr, for
+  # launches to pull instead of build: one job per architecture, then the
+  # multi-arch tags. Each image is tagged with its recipe stamp (tools/box-image
+  # recipe), which is exactly what a launch of this checkout asks for; the
+  # daily schedule republishes it when npm has moved under @latest. Only the
+  # default branch (and the schedule, which runs on it): unmerged code must
+  # not become latest, and a tag push has no paths filter to keep it out. A
+  # manual run on another branch publishes too, but to agent-box-dev/ (BOX_NS).
+  publish:
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.ref_type == 'branch' &&
+       (github.ref_name == github.event.repository.default_branch || github.event_name == 'workflow_dispatch'))
+    needs: [stubs, podman]
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: podman version
+      - name: Log in to ghcr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and push
+        run: |
+          for path in tools/*-box; do
+            box=${path##*/}
+            recipe=$(tools/box-image recipe "$box")
+            repo="ghcr.io/${{ github.repository_owner }}/$BOX_NS/$box"
+            ctx=$(mktemp -d)
+            tools/box-image dockerfile "$box" >"$ctx/Dockerfile"
+            podman build --platform "linux/${{ matrix.arch }}" -t "$repo:$recipe-${{ matrix.arch }}" "$ctx"
+            podman push "$repo:$recipe-${{ matrix.arch }}"
+            rm -rf "$ctx"
+          done
+
+  manifest:
+    needs: publish
+    timeout-minutes: 15
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Log in to ghcr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Publish the multi-arch tags
+        run: |
+          for path in tools/*-box; do
+            box=${path##*/}
+            recipe=$(tools/box-image recipe "$box")
+            repo="ghcr.io/${{ github.repository_owner }}/$BOX_NS/$box"
+            for tag in "$recipe" latest; do
+              podman manifest rm "$repo:$tag" 2>/dev/null || true
+              podman manifest create "$repo:$tag" "$repo:$recipe-amd64" "$repo:$recipe-arm64"
+              podman manifest push --all "$repo:$tag" "docker://$repo:$tag"
+            done
+          done
+      # ghcr packages start private; a pull without a login needs them public.
+      # The token can't always flip visibility — if this warns, do it once in
+      # the package's settings on github.com.
+      - name: Make the packages public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for path in tools/*-box; do
+            box=${path##*/}
+            gh api -X PATCH "/user/packages/container/$BOX_NS%2F$box" -f visibility=public \
+              || echo "::warning::could not set $BOX_NS/$box public; flip it in the package settings"
+          done
+      # ghcr has no retention setting of its own; this step is it. Moving a tag
+      # leaves the version it was on untagged, and every tools/ change adds a
+      # new recipe tag while the old ones stay. Drop the untagged after a week
+      # and the tagged after two weeks — except the tags this checkout
+      # publishes under, which stay however old they are. An older checkout
+      # whose recipe was pruned just falls back to a local build.
+      - name: Prune old versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cutoff_u=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          cutoff_t=$(date -u -d '14 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          versions="$RUNNER_TEMP/versions.json"
+          for path in tools/*-box; do
+            box=${path##*/}
+            recipe=$(tools/box-image recipe "$box")
+            keep=$(printf '["latest","%s","%s-amd64","%s-arm64"]' "$recipe" "$recipe" "$recipe")
+            # The listing is captured whole before anything is deleted: a
+            # failed listing warns and skips the box (the images are already
+            # pushed; pruning is housekeeping), and deleting mid-pagination
+            # could shift pages and skip versions.
+            if ! gh api --paginate "/user/packages/container/$BOX_NS%2F$box/versions" >"$versions"; then
+              echo "::warning::could not list $BOX_NS/$box versions; skipping its prune"
+              continue
+            fi
+            jq -r --argjson keep "$keep" --arg untagged "$cutoff_u" --arg tagged "$cutoff_t" '
+                .[]
+                | (.metadata.container.tags // []) as $t
+                | select((($t | length) == 0 and .created_at < $untagged)
+                         or (.created_at < $tagged and ($t - $keep) == $t))
+                | .id' "$versions" \
+              | while read -r id; do
+                  gh api -X DELETE "/user/packages/container/$BOX_NS%2F$box/versions/$id" \
+                    || echo "::warning::could not prune $BOX_NS/$box version $id"
+                done
+          done

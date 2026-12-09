@@ -1661,6 +1661,7 @@ EOF
   [[ $status -eq 0 ]]
   grep -q -- ':/etc/box-proxy:ro,Z$' "$FAKE_DIR/proxy.args"
   grep -q -- ':/ca:ro,Z$' "$FAKE_DIR/proxy.args"
+  grep -q -- ':/run/box-ca:ro,Z$' "$FAKE_DIR/run.args"
   run_has "$PWD:$PWD:z"
   run_has "$HOME/.claude-box:/root:z"
 
@@ -1669,6 +1670,7 @@ EOF
   FAKE_SELINUX=true run_box --no-fence --proxy="$BATS_TEST_TMPDIR/proxy.json" --shell -c true
   [[ $status -eq 0 ]]
   grep -q -- ':/etc/box-proxy:ro$' "$FAKE_DIR/proxy.args"
+  grep -q -- ':/run/box-ca:ro$' "$FAKE_DIR/run.args"
   run_has "$PWD:$PWD"
 }
 
@@ -1744,7 +1746,7 @@ EOF
   [[ $status -eq 0 && $output != *"holds your home"* ]]
 }
 
-@test "proxy: a CA missing its key, or an image without the CA, is named as such" {
+@test "proxy: a CA missing its key, or an image that can't install one, is named as such" {
   export CL_BOX_RUNTIME=crun
   proxy_stub
   echo '{"allow":"all"}' >"$BATS_TEST_TMPDIR/proxy.json"
@@ -1783,7 +1785,12 @@ EOF
     [[ $status -eq 0 ]]
     ! grep -q '^HTTPS_PROXY=' "$FAKE_DIR/run.args"
     call_lacks 'network create'
+    # nor the CA: none is mounted, and a launch doesn't need one to exist
+    ! grep -q '/run/box-ca' "$FAKE_DIR/run.args"
   done
+  rm -f "${BOX_PROXY_CONFDIR:-$HOME/.config/agent-box/mitm}"/mitmproxy-ca-key.pem
+  run bash "$TOOLS/claude-box" --no-proxy --shell -c true
+  [[ $status -eq 0 ]]
 }
 
 @test "proxy: an explicit proxy path enables fencing unless the knob opts out" {
@@ -2337,6 +2344,129 @@ dind_args() {
   [[ $(jq -c .proxies "$DOCKER_CONFIG/config.json") == '{}' ]]
 }
 
+# --------------------------------------------------------------- registry -----
+# The published image: CI pushes the generic recipe under its stamp; a launch
+# pulls it and layers only the local additions. The stubs' pull answers with
+# digest sha256:fakepull (podman) / sha256:fake (Apple's CLI).
+
+@test "box-image: the recipe is the generic Dockerfile's checksum, label aside" {
+  local df recipe
+  df=$(bash "$TOOLS/box-image" dockerfile claude-box)
+  recipe=$(bash "$TOOLS/box-image" recipe claude-box)
+  [[ $(grep -v '^LABEL agent-box.recipe=' <<<"$df" | cksum | cut -d' ' -f1) == "$recipe" ]]
+  grep -qx "LABEL agent-box.recipe=$recipe" <<<"$df"
+  # no machine state in the publishable half
+  [[ $df != *"LABEL agent-box.ca"* && $df != *mitmproxy* ]]
+}
+
+@test "registry: a missing image is pulled and layered, not built" {
+  export CL_BOX_RUNTIME=crun
+  local recipe
+  recipe=$(bash "$TOOLS/box-image" recipe claude-box)
+  FAKE_NO_IMAGE=1 run_box --shell -c true
+  [[ $status -eq 0 ]]
+  grep -qx "ghcr.io/bp-behrooz/agent-box/claude-box:$recipe" "$FAKE_DIR/pulls"
+  head -1 "$FAKE_DIR/Dockerfile" | grep -qx 'FROM ghcr.io/bp-behrooz/agent-box/claude-box@sha256:fakepull'
+  [[ $(cat "$XDG_STATE_HOME/agent-box/claude-box.source") == ghcr.io/bp-behrooz/agent-box/claude-box@sha256:fakepull ]]
+}
+
+@test "registry: a failed pull falls back to a local build" {
+  export CL_BOX_RUNTIME=crun
+  FAKE_NO_IMAGE=1 FAKE_PULL_FAIL=1 run_box --shell -c true
+  [[ $status -eq 0 ]]
+  grep -q '^FROM docker.io/library/ubuntu:26.04' "$FAKE_DIR/Dockerfile"
+  grep -qx "LABEL agent-box.recipe=$(bash "$TOOLS/box-image" recipe claude-box)" "$FAKE_DIR/Dockerfile"
+  [[ $(cat "$XDG_STATE_HOME/agent-box/claude-box.source") == local ]]
+}
+
+@test "registry: BOX_NO_PULL builds locally, BOX_REGISTRY names another path" {
+  export CL_BOX_RUNTIME=crun
+  FAKE_NO_IMAGE=1 BOX_NO_PULL=1 run_box --shell -c true
+  [[ $status -eq 0 ]]
+  [[ ! -f $FAKE_DIR/pulls ]]
+  grep -q '^FROM docker.io/library/ubuntu:26.04' "$FAKE_DIR/Dockerfile"
+  rm "$FAKE_DIR/image-built"
+  FAKE_NO_IMAGE=1 BOX_REGISTRY=registry.example.com/boxes run_box --shell -c true
+  [[ $status -eq 0 ]]
+  grep -q '^registry.example.com/boxes/claude-box:' "$FAKE_DIR/pulls"
+}
+
+@test "registry: --rebuild pulls fresh and layers" {
+  export CL_BOX_RUNTIME=crun
+  run_box --rebuild --shell -c true
+  [[ $status -eq 0 ]]
+  grep -q '^ghcr.io/bp-behrooz/agent-box/claude-box:' "$FAKE_DIR/pulls"
+  head -1 "$FAKE_DIR/Dockerfile" | grep -qx 'FROM ghcr.io/bp-behrooz/agent-box/claude-box@sha256:fakepull'
+}
+
+@test "registry: changed additions layer on the pulled image again, without a pull" {
+  export CL_BOX_RUNTIME=crun
+  FAKE_NO_IMAGE=1 run_box --shell -c true
+  [[ $status -eq 0 ]]
+  echo 'ENV FOO=bar' >"$HOME/.box.default.dockerfile"
+  run_box --shell -c true
+  [[ $status -eq 0 ]]
+  head -1 "$FAKE_DIR/Dockerfile" | grep -qx 'FROM ghcr.io/bp-behrooz/agent-box/claude-box@sha256:fakepull'
+  grep -q 'ENV FOO=bar' "$FAKE_DIR/Dockerfile"
+  [[ $(wc -l <"$FAKE_DIR/pulls") -eq 1 ]]
+}
+
+@test "registry: a profile layers on its base box's published image" {
+  export PI_BOX_RUNTIME=crun PI_BOX_HOME="$BATS_TEST_TMPDIR/pi-home" \
+    LOCAL_LLM_URL="file://$BATS_TEST_TMPDIR/llm/v1" LOCAL_LLM_API_KEY=sk-test
+  llm_serve qwen3-coder
+  : >"$HOME/.box.work.env"
+  echo 'ENV FOO=bar' >"$HOME/.box.work.dockerfile"
+  FAKE_NO_IMAGE=1 run bash "$TOOLS/pi-box" --no-proxy --profile work --shell -c true
+  [[ $status -eq 0 ]]
+  grep -q '^ghcr.io/bp-behrooz/agent-box/pi-box:' "$FAKE_DIR/pulls"
+  head -1 "$FAKE_DIR/Dockerfile" | grep -qx 'FROM ghcr.io/bp-behrooz/agent-box/pi-box@sha256:fakepull'
+}
+
+@test "registry: a Mac pulls through Apple's CLI" {
+  as_mac
+  FAKE_NO_IMAGE=1 run_box --shell -c true
+  [[ $status -eq 0 ]]
+  grep -q '^ghcr.io/bp-behrooz/agent-box/claude-box:' "$FAKE_DIR/pulls"
+  head -1 "$FAKE_DIR/Dockerfile" | grep -qx 'FROM ghcr.io/bp-behrooz/agent-box/claude-box@sha256:fake'
+}
+
+@test "registry: Apple's CLI printing a lone object still pins the digest" {
+  as_mac
+  FAKE_NO_IMAGE=1 FAKE_INSPECT_OBJECT=1 run_box --shell -c true
+  [[ $status -eq 0 ]]
+  head -1 "$FAKE_DIR/Dockerfile" | grep -qx 'FROM ghcr.io/bp-behrooz/agent-box/claude-box@sha256:fake'
+}
+
+@test "registry: an image whose recipe label doesn't match is not used" {
+  local platform
+  for platform in as_linux as_mac; do
+    "$platform"
+    export CL_BOX_RUNTIME=crun
+    rm -f "$FAKE_DIR/image-built"
+    FAKE_NO_IMAGE=1 FAKE_PULL_RECIPE=123 run_box --shell -c true
+    [[ $status -eq 0 && $output == *"carries recipe '123'"* ]]
+    grep -q '^FROM docker.io/library/ubuntu:26.04' "$FAKE_DIR/Dockerfile"
+    [[ $(cat "$XDG_STATE_HOME/agent-box/claude-box.source") == local ]]
+  done
+}
+
+@test "registry: a new pull untags the superseded recipes" {
+  export CL_BOX_RUNTIME=crun
+  local repo=ghcr.io/bp-behrooz/agent-box/claude-box recipe
+  recipe=$(bash "$TOOLS/box-image" recipe claude-box)
+  FAKE_NO_IMAGE=1 FAKE_REPO_TAGS="$repo:111"$'\n'"$repo:$recipe"$'\n'"$repo:<none>" run_box --shell -c true
+  [[ $status -eq 0 ]]
+  call_has "image untag $repo:111 $repo:111"
+  call_lacks "image untag $repo:$recipe"
+  call_lacks '<none>'
+}
+
+@test "box-image: only a *-box is a box" {
+  run bash "$TOOLS/box-image" dockerfile box-proxy
+  [[ $status -eq 1 && $output == "unknown box: box-proxy" ]]
+}
+
 # ------------------------------------------------------------------- size -----
 @test "size: max leaves the limit off, and the box goes first on OOM" {
   export CL_BOX_RUNTIME=crun
@@ -2365,6 +2495,57 @@ dind_args() {
   echo '{"allow":[]}' >"$BATS_TEST_TMPDIR/proxy.json"
   FAKE_CA_STAMP=deadbeefdeadbeef run_box --proxy="$BATS_TEST_TMPDIR/proxy.json" --shell -c true
   [[ $status -ne 0 && $output == *"built with another CA"* ]]
+  [[ ! -f $FAKE_DIR/proxy.args ]]
+}
+
+@test "image: the CA is mounted at launch, not baked in" {
+  export CL_BOX_RUNTIME=crun
+  run_box --build-only
+  [[ $status -eq 0 ]]
+  grep -qx 'LABEL agent-box.entry=10' "$FAKE_DIR/Dockerfile"
+  grep -q 'update-ca-certificates' "$FAKE_DIR/Dockerfile"
+  [[ $(grep -c 'LABEL agent-box.ca' "$FAKE_DIR/Dockerfile") -eq 0 ]]
+  # A proxied launch mounts it: a directory holding the certificate alone,
+  # never the key. --no-proxy (run_box's default) gets none.
+  run_box --shell -c true
+  [[ $status -eq 0 ]]
+  ! grep -q '/run/box-ca' "$FAKE_DIR/run.args"
+  run_lacks REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+  proxy_stub
+  echo '{"allow":"none"}' >"$BATS_TEST_TMPDIR/proxy.json"
+  run_box --no-fence --proxy="$BATS_TEST_TMPDIR/proxy.json" --shell -c true
+  [[ $status -eq 0 ]]
+  run_has --env REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+  run_has --env NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+  grep -q -- ':/run/box-ca:ro$' "$FAKE_DIR/run.args"
+  # The mounted directory holds the certificate alone, never the key. A real
+  # launch's exit trap takes it away, so look at one still being built.
+  export CL_BOX_PROXY="$BATS_TEST_TMPDIR/proxy.json" CL_BOX_FENCE=0
+  load_lib
+  box_run_args 2>/dev/null
+  local arg src=
+  for arg in "${BOX_RUN_ARGS[@]}"; do
+    if [[ $arg == *:/run/box-ca:ro* ]]; then src=${arg%%:*}; fi
+  done
+  [[ -n $src && $(ls -A "$src") == box-proxy.crt ]]
+}
+
+@test "proxy: an image without a baked CA installs the mounted one" {
+  export CL_BOX_RUNTIME=crun
+  proxy_stub
+  echo '{"allow":"none"}' >"$BATS_TEST_TMPDIR/proxy.json"
+  FAKE_ENTRY=10 FAKE_CA_STAMP= run_box --no-fence --proxy="$BATS_TEST_TMPDIR/proxy.json" --shell -c true
+  [[ $status -eq 0 ]]
+  run_has --env BOX_CA_REQUIRED=1
+  grep -q -- ':/run/box-ca:ro$' "$FAKE_DIR/run.args"
+}
+
+@test "proxy: an image too old to install the CA at launch is refused" {
+  export CL_BOX_RUNTIME=crun
+  proxy_stub
+  echo '{"allow":"none"}' >"$BATS_TEST_TMPDIR/proxy.json"
+  FAKE_ENTRY=9 FAKE_CA_STAMP= run_box --no-fence --proxy="$BATS_TEST_TMPDIR/proxy.json" --shell -c true
+  [[ $status -ne 0 && $output == *"predates the proxy CA"* ]]
   [[ ! -f $FAKE_DIR/proxy.args ]]
 }
 

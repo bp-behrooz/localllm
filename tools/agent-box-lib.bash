@@ -451,12 +451,16 @@ box_remove_images() {
   container image prune >/dev/null 2>&1 || true
 }
 
-# The proxy's CA. It is made on first use -- by the first image build that needs
-# it, or by a launch -- so nothing has to remember that step. The certificate is
-# public and goes into the image; the key stays in ~/.config/agent-box/mitm and
-# never enters one. A label records which CA an image was built with, and a
-# launch refuses an image built with another, since every TLS request through
-# the proxy would fail in a way that reads like a network problem.
+# The proxy's CA. It is made on first use -- by the first launch -- so nothing
+# has to remember that step. The key stays in ~/.config/agent-box/mitm and
+# never enters a box; the certificate is copied into a per-launch directory
+# mounted read-only, and box-entry installs it into the trust store. The image
+# carries no CA, so the same image works on every machine and a CA rotation
+# needs no rebuild. Images built before this carry the certificate baked in
+# and an agent-box.ca label recording it; a launch still insists that one
+# matches, since their box-entry won't install the mounted certificate, and a
+# mismatch would fail every TLS request through the proxy in a way that reads
+# like a network problem.
 _box_ca_dir() { printf '%s' "${BOX_PROXY_CONFDIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-box/mitm}"; }
 _box_ca_cert() { printf '%s/mitmproxy-ca-cert.pem' "$(_box_ca_dir)"; }
 
@@ -488,21 +492,6 @@ _box_ca_ensure() {
     exit 1
   }
   echo "==> proxy: made a CA in $(_box_ca_dir)" >&2
-}
-
-_box_dockerfile_ca() {
-  local cert
-  _box_ca_ensure
-  cert="$(_box_ca_cert)"
-  [[ -f $cert ]] || return 0
-  printf '%s\n' \
-    "RUN printf '%s' '$(gzip -9nc <"$cert" | base64 | tr -d '\n')' | base64 -d | gzip -d >/usr/local/share/ca-certificates/box-proxy.crt \\" \
-    " && update-ca-certificates" \
-    "# requests and httpx carry certifi's own bundle, and Node its own roots;" \
-    "# both honour these, and so does nothing that already reads the system store." \
-    "ENV REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \\" \
-    "    NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt" \
-    "LABEL agent-box.ca=$(_box_ca_stamp)"
 }
 
 # The base every box shares. Written from a quoted heredoc, so it lands in the
@@ -556,9 +545,13 @@ RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh
 ENV PATH=/root/.local/share/mise/shims:$PATH
 
 # box-entry runs ahead of the agent (box_build_image puts it in front of the
-# agent's ENTRYPOINT). Under krun the ssh-agent arrives as a TCP port on the
-# host, since a bind-mounted Unix socket doesn't cross the VM boundary; turn it
-# back into the socket ssh expects. On a Mac, each --host-port port arrives at
+# agent's ENTRYPOINT). First it installs the proxy CA: the launch mounts just
+# the certificate in /run/box-ca, and update-ca-certificates makes the system
+# store trust it (a moment; the image itself carries no CA). A failed install
+# stops a proxied box (BOX_CA_REQUIRED) rather than surface as network errors.
+# Under krun the ssh-agent arrives as a TCP port on the host, since a
+# bind-mounted Unix socket doesn't cross the VM boundary; turn it back into
+# the socket ssh expects. On a Mac, each --host-port port arrives at
 # its own port on the VM network's gateway (BOX_HOST_PORTS holds port:gateway
 # port pairs); relay it from the box's own 127.0.0.1. Fill any empty
 # VOLUME from the copy taken at build time (podman fills a new volume itself;
@@ -575,6 +568,12 @@ ENV PATH=/root/.local/share/mise/shims:$PATH
 # socat never blocks. The label tells the host which box-entry this image has.
 RUN mkdir -p /etc/box-entry.d /etc/box-exit.d \
  && printf '%s\n' '#!/bin/sh' \
+      'if [ -f /run/box-ca/box-proxy.crt ]; then' \
+      '  cp /run/box-ca/box-proxy.crt /usr/local/share/ca-certificates/box-proxy.crt && update-ca-certificates >/dev/null || {' \
+      '    echo "box-entry: could not install the proxy CA; TLS through the proxy would fail" >&2' \
+      '    [ -z "$BOX_CA_REQUIRED" ] || exit 1' \
+      '  }' \
+      'fi' \
       'cap() { awk -v max=1048576 "{ n += length(\$0) + 1 } n <= max { print; fflush(); next } !c { print \"(log capped at 1 MiB; the rest dropped)\"; fflush(); c = 1 }" >>/tmp/box-entry-socat.log; }' \
       'if [ -n "$BOX_SSH_AGENT_TCP" ]; then' \
       '  socat "UNIX-LISTEN:$SSH_AUTH_SOCK,fork,unlink-early,mode=600" "TCP:$BOX_SSH_AGENT_TCP" 2>&1 | cap &' \
@@ -604,11 +603,10 @@ RUN mkdir -p /etc/box-entry.d /etc/box-exit.d \
       '[ -z "$BOX_DIND" ] || sh /tmp/box-dind stop' \
       'exit $rc' >/usr/local/bin/box-entry \
  && chmod +x /usr/local/bin/box-entry
-LABEL agent-box.entry=9
+LABEL agent-box.entry=10
 
 EOF
   _box_dockerfile_bind0
-  _box_dockerfile_ca
 }
 
 # box-bind0.c, built into every image; _box_runtime_args preloads it under krun
@@ -683,6 +681,13 @@ _box_custom_stamp() {
   printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/agent-box/$BOX_IMAGE.custom"
 }
 
+# What the image was built from: the published image's digest-pinned reference,
+# or "local" for a from-scratch build. Changed additions layer on the same
+# source again while it is still around.
+_box_source_stamp() {
+  printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/agent-box/$BOX_IMAGE.source"
+}
+
 # The agent's npm launcher (pi, claude, opencode) has an `env node` shebang,
 # so mise's shims would run the agent itself on the project's node, which can
 # be older than the agent needs (pi: enableCompileCache, node 22.8). Replace
@@ -698,14 +703,14 @@ _box_dockerfile_node_pin() {
     " && chmod +x \"\$p\"; fi"
 }
 
-# box_build_image [note]   note is shown in the build banner, e.g. "pi@latest"
-box_build_image() {
-  # Cleaned up by hand rather than with a RETURN trap: bash leaves such a trap
-  # registered after the function returns, and it would fire again — with $ctx
-  # long gone — when box_ensure_image returns.
-  local ctx note="${1-}" rc=0 nocache=() tail size cmd
-  # --rebuild: skip the layer cache, else `npm install ...@latest` is reused stale
-  [[ ${2-0} -eq 1 ]] && nocache=(--no-cache)
+# The publishable part of a box's image: the shared base, the agent's tail and
+# the node pin — everything except the machine's own state (the proxy CA rides
+# with the launch; ~/.box.*.dockerfile additions are layered on locally). CI
+# builds and pushes exactly this (tools/box-image prints it), tagged with its
+# recipe stamp; a launch pulls that tag instead of building, and falls back to
+# a local build when the registry can't answer.
+_box_dockerfile_generic() {
+  local tail cmd
   # box-entry goes in front of the agent. Only the exec form can be rewritten,
   # and a tail that slipped through would pass box_run's label check (the label
   # is in the base) while skipping the ssh bridge and hooks, so insist on it.
@@ -716,19 +721,35 @@ box_build_image() {
   }
   cmd="$(printf '%s\n' "$tail" |
     sed -n 's|^ENTRYPOINT \["/usr/local/bin/box-entry", "\([^"]*\)".*|\1|p')"
+  box_dockerfile_base
+  printf '%s\n' "$tail"
+  _box_dockerfile_node_pin "$cmd"
+}
+
+# The generic recipe's checksum: the tag CI publishes under and a launch pulls.
+# The recipe label records it in the image; the label is not part of the sum.
+_box_recipe_stamp() { _box_dockerfile_generic | cksum | cut -d' ' -f1; }
+
+# box_build_image [note]   note is shown in the build banner, e.g. "pi@latest"
+box_build_image() {
+  # Cleaned up by hand rather than with a RETURN trap: bash leaves such a trap
+  # registered after the function returns, and it would fire again — with $ctx
+  # long gone — when box_ensure_image returns.
+  local ctx note="${1-}" rc=0 nocache=() size
+  # --rebuild: skip the layer cache, else `npm install ...@latest` is reused stale
+  [[ ${2-0} -eq 1 ]] && nocache=(--no-cache)
   ctx=$(mktemp -d)
 
   {
-    box_dockerfile_base
-    printf '%s\n' "$tail"
-    _box_dockerfile_node_pin "$cmd"
+    _box_dockerfile_generic
+    printf 'LABEL agent-box.recipe=%s\n' "$(_box_recipe_stamp)"
     _box_dockerfile_custom
     _box_dockerfile_seed
   } >"$ctx/Dockerfile"
 
   # Apple's container caps the Dockerfile at 16384 bytes (apple/container#735)
   # and a few bytes over makes the builder drop the stream without saying why,
-  # so say it here. The gzip'd blobs above leave room for ~2.5k of additions.
+  # so say it here. The gzip'd bind0 blob above leaves room for ~3.5k of additions.
   size=$(wc -c <"$ctx/Dockerfile")
   if [[ ${BOX_CTR[0]} == container && $size -gt 16384 ]]; then
     echo "error: the generated Dockerfile is $size bytes; Apple's container" \
@@ -742,14 +763,42 @@ box_build_image() {
   "${BOX_CTR[@]}" build ${nocache[@]+"${nocache[@]}"} --tag "$BOX_IMAGE" "$ctx" || rc=$?
   rm -rf "$ctx"
   if [[ $rc -eq 0 ]]; then
-    mkdir -p "$(dirname "$(_box_custom_stamp)")"
-    _box_dockerfile_custom | cksum >"$(_box_custom_stamp)"
-    [[ -z ${BOX_NPM_PKG-} ]] || _box_image_version >"$(_box_version_stamp)"
-    # the image's labels changed; re-read them now, in the main shell, for the
-    # readers to inherit. A failed read leaves the cache unset and the readers
-    # retry, so don't let it end the launch.
-    _BOX_IMAGE_LABELS_SET=0
-    _box_image_labels || :
+    _box_stamps_written local
+  fi
+  return "$rc"
+}
+
+# The stamps a successful build leaves: the additions' checksum, what the image
+# was built from (a published reference, or "local"), and the agent's version.
+_box_stamps_written() {
+  mkdir -p "$(dirname "$(_box_custom_stamp)")"
+  _box_dockerfile_custom | cksum >"$(_box_custom_stamp)"
+  printf '%s\n' "$1" >"$(_box_source_stamp)"
+  [[ -z ${BOX_NPM_PKG-} ]] || _box_image_version >"$(_box_version_stamp)"
+  # the image's labels changed; re-read them now, in the main shell, for the
+  # readers to inherit. A failed read leaves the cache unset and the readers
+  # retry, so don't let it end the launch.
+  _BOX_IMAGE_LABELS_SET=0
+  _box_image_labels || :
+  _box_drop_stale_pulls
+}
+
+# The local half of a pulled image: the machine's Dockerfile additions and the
+# VOLUME seed, layered on the published generic image. Seconds, not minutes.
+_box_build_layers() {
+  local ctx rc=0 nocache=()
+  [[ ${2-0} -eq 1 ]] && nocache=(--no-cache)
+  ctx=$(mktemp -d)
+  {
+    printf 'FROM %s\n' "$1"
+    _box_dockerfile_custom
+    _box_dockerfile_seed
+  } >"$ctx/Dockerfile"
+  echo "==> layering $BOX_IMAGE on $1" >&2
+  "${BOX_CTR[@]}" build ${nocache[@]+"${nocache[@]}"} --tag "$BOX_IMAGE" "$ctx" || rc=$?
+  rm -rf "$ctx"
+  if [[ $rc -eq 0 ]]; then
+    _box_stamps_written "$1"
   fi
   return "$rc"
 }
@@ -810,18 +859,119 @@ _box_check_version() {
     "update with: ${0##*/}${profile:+ --profile=$profile} --rebuild" >&2
 }
 
+# The published image's repository for this box; a profile layers on its base
+# box's. BOX_REGISTRY names another registry path (a fork's own, say).
+_box_registry_repo() {
+  printf '%s/%s' "${BOX_REGISTRY:-ghcr.io/bp-behrooz/agent-box}" "$BOX_IMAGE_BASE"
+}
+
+_box_image_exists() {
+  if [[ ${BOX_CTR[0]} == podman ]]; then
+    podman image inspect "$1" >/dev/null 2>&1
+  else
+    container image inspect "$1" >/dev/null 2>&1
+  fi
+}
+
+# Pull the published image for the recipe this checkout generates, and set
+# BOX_GENERIC_REF to it, digest-pinned (the recipe tag is republished when npm
+# moves under it). Failure — offline, BOX_NO_PULL=1, a recipe the registry
+# can't have (a local edit, a version knob) — leaves the caller to build.
+_box_pull_generic() {
+  local repo ref digest
+  BOX_GENERIC_REF=
+  if [[ ${BOX_NO_PULL:-0} == 1 ]]; then
+    return 1
+  fi
+  repo="$(_box_registry_repo)"
+  ref="$repo:$(_box_recipe_stamp)"
+  echo "==> pulling $ref" >&2
+  local recipe json
+  if [[ ${BOX_CTR[0]} == podman ]]; then
+    podman pull "$ref" >&2 || return 1
+    digest="$(podman image inspect --format '{{.Digest}}' "$ref" 2>/dev/null)" || digest=
+    recipe="$(podman image inspect --format '{{index .Config.Labels "agent-box.recipe"}}' "$ref" 2>/dev/null)" || recipe=
+  else
+    container image pull "$ref" >&2 || return 1
+    json="$(container image inspect "$ref" 2>/dev/null)" || json=
+    # ImageResource: a list of them or a single one, depending on the CLI's
+    # version, and the descriptor under configuration or at the top.
+    digest="$(printf '%s' "$json" | python3 -c 'import json,sys
+try:
+    d = json.load(sys.stdin)
+    d = d[0] if isinstance(d, list) else d
+    desc = d.get("descriptor") or d.get("configuration", {}).get("descriptor") or {}
+    print(desc.get("digest", ""))
+except Exception:
+    pass' 2>/dev/null)" || digest=
+    recipe="$(printf '%s' "$json" | _box_container_labels | python3 -c 'import json,sys
+print(json.load(sys.stdin).get("agent-box.recipe", ""))' 2>/dev/null)" || recipe=
+  fi
+  # The registry is trusted to serve what CI pushed; this catches a wrong or
+  # mis-tagged image, not a malicious one (that would take signing). The
+  # recipe label is what box-image stamps on every published image.
+  if [[ $recipe != "${ref##*:}" ]]; then
+    echo "warning: $ref carries recipe '${recipe:-none}', not ${ref##*:}; building locally instead" >&2
+    return 1
+  fi
+  if [[ $digest == sha256:* ]]; then
+    BOX_GENERIC_REF="$repo@$digest"
+  else
+    echo "warning: could not read the digest of $ref; layering on the tag, which may move" >&2
+    BOX_GENERIC_REF="$ref"
+  fi
+}
+
+# Each recipe is a new tag, and a pull leaves the previous recipe's image
+# tagged. Untag every other recipe of this box's repository and prune: an image
+# still under a box (or a running container) stays, the rest goes. Podman only;
+# Apple's CLI drops unreferenced content itself.
+_box_drop_stale_pulls() {
+  [[ ${BOX_CTR[0]} == podman ]] || return 0
+  local repo keep tag
+  repo="$(_box_registry_repo)"
+  keep="$repo:$(_box_recipe_stamp)"
+  while IFS= read -r tag; do
+    [[ $tag == "$repo:"* && $tag != "$keep" && $tag != *'<none>' ]] || continue
+    podman image untag "$tag" "$tag" >/dev/null 2>&1 || true
+  done < <(podman image ls --format '{{.Repository}}:{{.Tag}}' "$repo" 2>/dev/null)
+  podman image prune -f >/dev/null 2>&1 || true
+}
+
+# Changed additions: layer on the image's recorded source when it is still
+# around, else build the whole thing.
+_box_relayer_or_build() {
+  local src
+  src="$(cat "$(_box_source_stamp)" 2>/dev/null || true)"
+  if [[ -n $src && $src != local ]] && _box_image_exists "$src"; then
+    _box_build_layers "$src"
+  else
+    box_build_image "$1"
+  fi
+}
+
 # box_ensure_image $REBUILD $BUILD_ONLY [note]
 box_ensure_image() {
   local rebuild="$1" build_only="$2" note="${3-}"
   _box_profile_image
   if [[ $rebuild -eq 1 ]]; then
     box_remove_images
-    box_build_image "$note" 1
-  elif [[ $build_only -eq 1 ]] || ! box_have_image; then
+    if _box_pull_generic; then
+      _box_build_layers "$BOX_GENERIC_REF" 1
+    else
+      box_build_image "$note" 1
+    fi
+  elif ! box_have_image; then
+    if _box_pull_generic; then
+      _box_build_layers "$BOX_GENERIC_REF"
+    else
+      box_build_image "$note"
+    fi
+  elif [[ $build_only -eq 1 ]]; then
     box_build_image "$note"
   elif _box_custom_changed; then
     echo "==> your Dockerfile additions changed" >&2
-    box_build_image "$note"
+    _box_relayer_or_build "$note"
   fi
   # Not after --rebuild, which just installed the newest. Other builds reuse a
   # cached npm layer, so they can still be behind.
@@ -1734,16 +1884,24 @@ _box_proxy_start() {
   local want have
   want="$(_box_ca_stamp)"
   have="$(_box_image_text_label agent-box.ca)"
-  [[ -n $have ]] || {
-    echo "error: --proxy: $BOX_IMAGE predates the proxy CA, so its TLS requests" >&2
-    echo "       would fail. Rerun with --rebuild." >&2
-    exit 1
-  }
-  [[ $want == "$have" ]] || {
-    echo "error: --proxy: $BOX_IMAGE was built with another CA ($have); its TLS" >&2
-    echo "       requests would fail. Rerun with --rebuild." >&2
-    exit 1
-  }
+  if [[ -n $have ]]; then
+    # A baked-in CA (an image from before the launch mounts one): its box-entry
+    # won't install the mounted certificate, so the baked one must match.
+    [[ $want == "$have" ]] || {
+      echo "error: --proxy: $BOX_IMAGE was built with another CA ($have); its TLS" >&2
+      echo "       requests would fail. Rerun with --rebuild." >&2
+      exit 1
+    }
+  else
+    # No baked-in CA: box-entry installs the mounted one (entry 10 brought it).
+    [[ $(_box_entry_version) -ge 10 ]] || {
+      echo "error: --proxy: $BOX_IMAGE predates the proxy CA install at launch, so" >&2
+      echo "       its TLS requests would fail. Rerun with --rebuild." >&2
+      exit 1
+    }
+  fi
+  # A failed CA install must stop a proxied box, not surface as network errors.
+  BOX_RUN_ARGS+=(--env BOX_CA_REQUIRED=1)
   local metadata
   metadata="$(python3 -c 'import json,os,sys
 c = json.load(open(sys.argv[1]))
@@ -2456,6 +2614,24 @@ box_run_args() {
     --env NPM_CONFIG_UPDATE_NOTIFIER=false
     --env DO_NOT_TRACK=1
   )
+  # The proxy CA travels with the launch, not in the image: a directory holding
+  # just the certificate (never the key), mounted read-only for box-entry to
+  # install. requests and httpx carry certifi's own bundle, and Node its own
+  # roots; both honour these, and so does nothing that already reads the system
+  # store. Only for a proxied launch: --no-proxy needs no CA, and gets none.
+  if _box_proxy_enabled; then
+    _box_ca_ensure
+    local ca_dir
+    mkdir -p "${XDG_STATE_HOME:-$HOME/.local/state}/agent-box"
+    ca_dir="$(mktemp -d "${XDG_STATE_HOME:-$HOME/.local/state}/agent-box/ca.XXXXXX")"
+    cp "$(_box_ca_cert)" "$ca_dir/box-proxy.crt"
+    _box_at_exit "rm -rf '$ca_dir'"
+    BOX_RUN_ARGS+=(
+      --volume "$(_box_vol "$ca_dir" /run/box-ca ro private)"
+      --env "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt"
+      --env "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt"
+    )
+  fi
   _box_size_args
   # A terminal only when there is one: `claude-box --shell -c ...` then also
   # works from a pipe or CI, where -t is refused.

@@ -152,6 +152,12 @@ PYEOF
 }
 
 # ---------------------------------------------------------------- main ------
+# Sourced (by box-image, for the publishable recipe): everything above is
+# defined, nothing below runs.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+  return 0
+fi
+
 box_clean_or_exit
 
 box_require_runtime

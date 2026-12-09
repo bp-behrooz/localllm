@@ -227,7 +227,11 @@ disables both defaults and opts back into real-token forwarding. Explicit
 config file.
 
 The CA is created with host `openssl`; its key stays in
-`~/.config/agent-box/mitm`. Images carry only the certificate. Rebuild images
-after CA rotation or a CA-mismatch error. No host mitmproxy install is needed.
+`~/.config/agent-box/mitm`. The certificate is mounted into the box at launch
+and installed into its trust store by `box-entry`, so images carry no CA: the
+same image works on every machine, and a CA rotation needs no rebuild. Images
+built before this carry the certificate baked in; they keep working while
+their CA matches, and need `--rebuild` after a rotation or a CA-mismatch
+error. No host mitmproxy install is needed.
 
 [Back to the tools guide](README.md)

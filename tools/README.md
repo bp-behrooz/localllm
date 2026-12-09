@@ -33,7 +33,8 @@ Three tiers, and everything here follows one of them:
   their homes (`~/.claude-box`, `~/.pi-box`, ...), their env knobs
   (`CL_BOX_*`, `PI_BOX_*`, ...), their image labels (`opencode-box.plugins`).
 - `box-*` — shared machinery: `box-proxy`, `box-secret`, `box-gh-token`,
-  `box-bind0.so`, `box-dind.sh`, the `box_*` functions in `agent-box-lib.bash`, and the
+  `box-bind0.so`, `box-dind.sh`, `box-image`, the `box_*` functions in
+  `agent-box-lib.bash`, and the
   `~/.box.<profile>.env` / `.dockerfile` / `.proxy.json` / `.up` / `.down`
   config files (dots separate the profile name from the file kind).
 - `agent-box` — the family as a whole: the lib's filename, the XDG dirs
@@ -302,6 +303,39 @@ stops. Details in the [proxy guide](proxy.md#keep-the-config-where-the-box-cant-
 `--no-fence` keeps the proxy but permits direct network access. `--no-proxy`
 disables both defaults and opts back into real-token forwarding.
 
+## Published images
+
+The generic half of every box image — the shared base and the agent, no
+machine state — is built by CI for amd64 and arm64 and pushed to
+`ghcr.io/bp-behrooz/agent-box/<box>`, tagged with the recipe's checksum
+(`tools/box-image recipe <box>`). A launch with no local image pulls that tag
+and layers only your `~/.box.*.dockerfile` additions on top: a new machine
+downloads instead of building, and every machine runs the same recipe. The
+proxy CA rides with the launch (see
+[the proxy guide](proxy.md#fencing-and-trust)), so nothing in the image ties
+it to one machine.
+
+- The pull happens when the image is missing, and on `--rebuild` (which then
+  re-layers your additions). A recipe the registry can't have — a local edit
+  to the base or an agent tail, a `*_BOX_VERSION` pin — simply misses, and the
+  box builds locally as before. Offline, the build is the fallback too.
+- `BOX_NO_PULL=1` skips the registry entirely; `BOX_REGISTRY=<path>` pulls
+  from another repository path (a fork's own CI publishes under its owner).
+  Both are unprefixed, shared by every box.
+- The daily CI schedule republishes a recipe when npm has moved under
+  `@latest`; the launch's staleness warning names `--rebuild`, which now
+  means a fresh pull. Nothing republishes onto a machine on its own: an
+  existing image stays until `--rebuild`.
+- ghcr keeps nothing forever: CI prunes untagged versions after a week and
+  superseded recipe tags after two weeks. The tags the current checkout
+  publishes under stay however old they are; a checkout older than the
+  retention whose recipe was pruned falls back to a local build.
+- `tools/box-image dockerfile <box>` prints exactly what CI builds.
+- Only the default branch publishes there. A manual run of the workflow on
+  another branch publishes to `agent-box-dev/` instead, to try the pipeline
+  without touching the real tags: launch with
+  `BOX_REGISTRY=ghcr.io/bp-behrooz/agent-box-dev` to pull from it.
+
 ## Customizing a box
 
 Cheapest first:
@@ -345,7 +379,8 @@ does not (it writes to `/usr`).
 
 Each script's header lists its own extras (models, approval prompts, ...).
 pi-box, opencode-box and ocr-box also read `LOCAL_LLM_URL` and
-`LOCAL_LLM_API_KEY`, unprefixed.
+`LOCAL_LLM_API_KEY`, unprefixed; every box reads `BOX_NO_PULL` and
+`BOX_REGISTRY` (see [Published images](#published-images)).
 
 **4. The image.** For apt packages or anything outside `$HOME`, add
 Dockerfile lines to `~/.box.default.dockerfile` (every box) and/or
@@ -419,7 +454,9 @@ default 4G.
 
 To change the shared base for everyone, edit `box_dockerfile_base` in
 [`agent-box-lib.bash`](agent-box-lib.bash), then `--build-only` (cached) or
-`--rebuild` (from scratch).
+`--rebuild`. A local edit isn't in the registry, so `--rebuild` builds it
+from scratch; once pushed, CI publishes it and every machine pulls it (see
+[Published images](#published-images)).
 
 ## Flags
 
@@ -440,10 +477,11 @@ to the agent.
   on the host at launch, so `export TOKEN=$(some-cli print-token)` mints a fresh
   value every time. A profile can also start and stop host services per launch;
   see [A database without its password](#a-database-without-its-password).
-- `--rebuild` rebuilds only the image you launch, so with a profile that has
-  its own Dockerfile, pass `--profile` too. A launch warns when the image's
-  agent is behind npm (checked in the background, at most once a day; not
-  agy-box).
+- `--rebuild` refreshes only the image you launch — a fresh pull of the
+  published image, or a from-scratch build when the registry can't answer,
+  then your additions re-layered — so with a profile that has its own
+  Dockerfile, pass `--profile` too. A launch warns when the image's agent is
+  behind npm (checked in the background, at most once a day; not agy-box).
 - `--shell` runs bash instead of the agent, same everything else:
   `pi-box --shell -c 'uname -a'`.
 - `--clean` drops runtimes and caches but keeps the login; `--clean-all`

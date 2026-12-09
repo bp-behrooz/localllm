@@ -372,6 +372,12 @@ PYEOF
 }
 
 # ---------------------------------------------------------------- main ------
+# Sourced (by box-image, for the publishable recipe): everything above is
+# defined, nothing below runs.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+  return 0
+fi
+
 # Not a flag the box can honour: the agent's server listens on the box's own
 # loopback, unreachable from outside the VM. Whole arguments only, so a prompt
 # that mentions --server survives. Checked before anything is built or cleaned.

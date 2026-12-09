@@ -10,6 +10,9 @@ TOOLS="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
 
 setup_file() {
   [[ ${BOX_IT:-} == 1 ]] || skip "set BOX_IT=1 to build and run a real box"
+  # These tests are about the build path; the pull path has the stubbed tests
+  # (and this commit's images aren't published yet anyway).
+  export BOX_NO_PULL=1
   export CL_BOX_RUNTIME=crun CL_BOX_CPUS=2 CL_BOX_MEMORY=2G
   export CL_BOX_HOME="$BATS_FILE_TMPDIR/box-home"
   export CL_BOX_PROXY="$BATS_FILE_TMPDIR/proxy.json"
@@ -38,6 +41,19 @@ make_repo() {
 @test "the agent is installed" {
   box 'claude --version'
   [[ $status -eq 0 && $output == *"Claude Code"* ]]
+}
+
+@test "the proxy CA is installed at launch, not baked into the image" {
+  # The mounted certificate is in the system bundle update-ca-certificates
+  # rebuilt (its first base64 line is unique enough to stand for the whole).
+  box 'grep -qF "$(sed -n 2p /usr/local/share/ca-certificates/box-proxy.crt)" /etc/ssl/certs/ca-certificates.crt'
+  [[ $status -eq 0 ]]
+  box 'test "$REQUESTS_CA_BUNDLE" = /etc/ssl/certs/ca-certificates.crt && test "$NODE_EXTRA_CA_CERTS" = /etc/ssl/certs/ca-certificates.crt'
+  [[ $status -eq 0 ]]
+  # And the image itself carries no CA: without the launch's mount there is
+  # no box-proxy certificate in the trust store's source directory.
+  run podman run --rm --entrypoint bash claude-box -c 'test ! -e /usr/local/share/ca-certificates/box-proxy.crt'
+  [[ $status -eq 0 ]]
 }
 
 @test "the project is at its own path" {

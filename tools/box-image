@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# box-image: the publishable half of a box's image — the shared base and the
+# agent, no machine state (no proxy CA, no ~/.box.*.dockerfile additions).
+# CI builds and pushes exactly this for amd64 and arm64; a launch pulls it and
+# layers the local additions on top (see agent-box-lib.bash).
+#
+#   box-image dockerfile <box>   print the generic Dockerfile, recipe label and all
+#   box-image recipe <box>       print the recipe stamp: the tag to publish under
+#
+# <box> is one of the *-box scripts next to this one. Version knobs (*_BOX_VERSION)
+# apply as they would to a launch, so a pinned recipe gets its own stamp.
+set -euo pipefail
+
+usage() { echo "usage: $0 dockerfile|recipe <box>" >&2; exit 1; }
+[[ $# -eq 2 ]] || usage
+case $1 in dockerfile | recipe) ;; *) usage ;; esac
+cmd=$1 box=$2
+
+self="${BASH_SOURCE[0]}"
+while [[ -L $self ]]; do
+  dir="$(cd -P "$(dirname "$self")" && pwd)"
+  self="$(readlink "$self")"
+  [[ $self == /* ]] || self="$dir/$self"
+done
+dir="$(cd -P "$(dirname "$self")" && pwd)"
+# Only a *-box script: the helpers beside them (box-proxy is Python) would be
+# sourced as bash and fail on their syntax rather than as an unknown box.
+[[ $box == *-box && $box =~ ^[a-z0-9-]+$ && -r "$dir/$box" ]] || { echo "unknown box: $box" >&2; exit 1; }
+
+# Sourcing the box script defines its variables and box_dockerfile_agent; it
+# stops before running anything (the source guard ahead of its main). No args:
+# the flags are the caller's, not the box's.
+set --
+# shellcheck source=/dev/null
+source "$dir/$box"
+
+case $cmd in
+dockerfile)
+  _box_dockerfile_generic
+  printf 'LABEL agent-box.recipe=%s\n' "$(_box_recipe_stamp)"
+  ;;
+recipe) _box_recipe_stamp ;;
+esac

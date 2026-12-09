@@ -11,7 +11,14 @@ if [[ $1 == run && $* == *"--entrypoint npm"* ]]; then
 fi
 echo "podman $*" >>"$FAKE_DIR/calls"
 case $1 in
-build) cp "${!#}/Dockerfile" "$FAKE_DIR/Dockerfile" ;;
+build) cp "${!#}/Dockerfile" "$FAKE_DIR/Dockerfile"; touch "$FAKE_DIR/image-built" ;;
+pull)
+  # FAKE_PULL_FAIL: the registry can't answer (offline, or a recipe it can't
+  # have). The ref is recorded for the tests either way.
+  echo "${*: -1}" >>"$FAKE_DIR/pulls"
+  [[ -z ${FAKE_PULL_FAIL-} ]] || exit 1
+  touch "$FAKE_DIR/image-built"
+  ;;
 info)
   # One call now asks for both fields; older single-field asks still answer.
   # FAKE_NO_SELINUX_FIELD fails the combined ask, like a podman too old for
@@ -35,11 +42,31 @@ image)
   # the image exists; with --format, all labels as JSON, or one label by name.
   # FAKE_IMAGE_INSPECT_FAIL makes the inspect itself fail, like a transient
   # podman error: the label readers must retry, not cache a "no labels".
+  # FAKE_NO_IMAGE: nothing local until a build lands one (a fresh machine).
+  # rm takes the image away again, as --rebuild does (prune only drops
+  # dangling images, never the tagged one). ls lists $FAKE_REPO_TAGS.
+  if [[ $2 == rm ]]; then
+    rm -f "$FAKE_DIR/image-built"
+  fi
+  if [[ $2 == ls ]]; then
+    [[ -z ${FAKE_REPO_TAGS-} ]] || printf '%s\n' "$FAKE_REPO_TAGS"
+    exit 0
+  fi
   if [[ $2 == inspect && -n ${FAKE_IMAGE_INSPECT_FAIL-} ]]; then
     exit 1
   fi
+  if [[ $2 == inspect && -n ${FAKE_NO_IMAGE-} && ! -f $FAKE_DIR/image-built ]]; then
+    exit 1
+  fi
   if [[ $2 == inspect && $* == *--format* ]]; then
-    if [[ $* == *'json .Config.Labels'* ]]; then
+    if [[ $* == *'.Digest'* ]]; then
+      echo "sha256:fakepull"
+    elif [[ $* == *agent-box.recipe* ]]; then
+      # a published image carries the recipe it was pulled under, unless
+      # FAKE_PULL_RECIPE says otherwise (a mis-tagged image)
+      ref="${*: -1}"
+      echo "${FAKE_PULL_RECIPE-${ref##*:}}"
+    elif [[ $* == *'json .Config.Labels'* ]]; then
       printf '{"agent-box.entry":"%s","agent-box.ca":"%s","opencode-box.plugins":"%s","agent-box.bind0":"%s","pi-box.packages":"%s"}\n' \
         "${FAKE_ENTRY:-7}" "${FAKE_CA_STAMP-}" "${FAKE_OC_PLUGINS:-1}" "${FAKE_BIND0-1234}" "${FAKE_PI_PKGS:-1}"
     elif [[ $* == *agent-box.ca* ]]; then

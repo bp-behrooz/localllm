@@ -8,11 +8,34 @@ if [[ $1 == run && $* == *"--entrypoint npm"* ]]; then
 fi
 echo "container $*" >>"$FAKE_DIR/calls"
 case $1 in
+build) cp "${!#}/Dockerfile" "$FAKE_DIR/Dockerfile"; touch "$FAKE_DIR/image-built" ;;
 image)
-  # The real CLI prints ImageResource objects: the labels sit in the OCI config
-  # of each platform variant (variants[].config.config.Labels), not at the top.
-  [[ $2 == inspect ]] && printf '[{"id":"fake","configuration":{"name":"box:latest","descriptor":{"digest":"sha256:fake"}},"variants":[{"platform":{"os":"linux","architecture":"arm64"},"digest":"sha256:fake","size":1,"config":{"architecture":"arm64","os":"linux","config":{"Labels":{"agent-box.entry":"%s","agent-box.ca":"%s","opencode-box.plugins":"%s","agent-box.bind0":"%s","pi-box.packages":"%s"}}}}]}]\n' \
-    "${FAKE_ENTRY:-7}" "${FAKE_CA_STAMP-}" "${FAKE_OC_PLUGINS:-1}" "${FAKE_BIND0-1234}" "${FAKE_PI_PKGS:-1}"
+  if [[ $2 == delete ]]; then
+    # the image is gone again, as after --rebuild (prune leaves a tagged one)
+    rm -f "$FAKE_DIR/image-built"
+  elif [[ $2 == pull ]]; then
+    # FAKE_PULL_FAIL: the registry can't answer. The ref is recorded either way.
+    echo "${*: -1}" >>"$FAKE_DIR/pulls"
+    [[ -z ${FAKE_PULL_FAIL-} ]] || exit 1
+    touch "$FAKE_DIR/image-built"
+  elif [[ $2 == inspect ]]; then
+    # FAKE_NO_IMAGE: nothing local until a build lands one (a fresh machine).
+    [[ -z ${FAKE_NO_IMAGE-} || -f $FAKE_DIR/image-built ]] || exit 1
+    # The real CLI prints ImageResource objects: the labels sit in the OCI config
+    # of each platform variant (variants[].config.config.Labels), not at the top.
+    # A pulled ref carries the recipe it was tagged with (FAKE_PULL_RECIPE: a
+    # mis-tagged one). FAKE_INSPECT_OBJECT prints a lone object, not a list, as
+    # some versions of the CLI do.
+    ref="${*: -1}" recipe=
+    [[ $ref != */agent-box/*:* ]] || recipe="${FAKE_PULL_RECIPE-${ref##*:}}"
+    out="$(printf '{"id":"fake","configuration":{"name":"box:latest","descriptor":{"digest":"sha256:fake"}},"variants":[{"platform":{"os":"linux","architecture":"arm64"},"digest":"sha256:fake","size":1,"config":{"architecture":"arm64","os":"linux","config":{"Labels":{"agent-box.entry":"%s","agent-box.ca":"%s","opencode-box.plugins":"%s","agent-box.bind0":"%s","pi-box.packages":"%s","agent-box.recipe":"%s"}}}}]}' \
+      "${FAKE_ENTRY:-7}" "${FAKE_CA_STAMP-}" "${FAKE_OC_PLUGINS:-1}" "${FAKE_BIND0-1234}" "${FAKE_PI_PKGS:-1}" "$recipe")"
+    if [[ -n ${FAKE_INSPECT_OBJECT-} ]]; then
+      printf '%s\n' "$out"
+    else
+      printf '[%s]\n' "$out"
+    fi
+  fi
   ;;
 network)
   # create --internal NAME / delete NAME: the call itself is in $FAKE_DIR/calls,

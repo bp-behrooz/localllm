@@ -174,13 +174,13 @@ subjectKeyIdentifier = hash
 
 
 def cmd_ca(args):
-    """Make the CA the images trust, with openssl alone.
+    """Make the CA the boxes trust, with openssl alone.
 
     mitmproxy would make one on its first start, but that would mean running it
     on the host just to generate a file, and the host does not need mitmproxy:
     only the container does. This writes what mitmproxy expects to find in its
     confdir -- mitmproxy-ca.pem, the key and certificate together -- and the
-    certificate on its own, which is what an image carries.
+    certificate on its own, which is what a launch mounts into the box.
     """
     confdir = args.confdir
     os.makedirs(confdir, mode=0o700, exist_ok=True)
