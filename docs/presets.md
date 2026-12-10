@@ -63,11 +63,15 @@ RDNA4 kernels and speculative decoding:
   it's [converted locally](#converting-thinkingcap).
 - `nanbeige4.3` and `nanbeige4.3-int4`: Nanbeige4.3-33B (a 52-layer
   Llama-shaped dense model with 56 query heads over 8 KV heads at `head_dim`
-  128, GQA 7), served natively by Radiance 2.0 (`arch/llama_dense_fp8` +
-  `libr4d`'s `gqa7` paged attention). Both are [converted locally](#converting-nanbeige43):
-  `nanbeige4.3` is IQ8R (~34 GiB, ~33 tok/s decode on 2 GPUs), and
-  `nanbeige4.3-int4` is 4-bit (~20 GiB, ~53 tok/s decode on 2 GPUs at 262K
-  context; also fits 1 GPU at `MAXLEN=131072`, ~30 tok/s, if changed to `1|`).
+  128, GQA 7) with `ProCreations/Nanbeige4.3-33B-DFlash2` merged in, served
+  natively by `arch/llama_fp8` + `libr4d`'s `gqa7` paged attention (needs
+  Radiance 2.9.0). Both are
+  [converted locally](#converting-nanbeige43): `nanbeige4.3` is IQ8R + DFlash2
+  (`nanbeige4.3-33b-iq8r-df2.rad`, ~34 GiB, ~43–80 tok/s on 2 GPUs), and
+  `nanbeige4.3-int4` is 4-bit `w4nl` IQR + DFlash2
+  (`nanbeige4.3-33b-w4nl-df2.rad`, ~20 GiB, ~55–110 tok/s on 2 GPUs at 262K
+  context; also fits 1 GPU at `MAXLEN=131072`, ~32–63 tok/s, if changed to
+  `1|`).
 - `inkling-2-mini`: Thinking Machines' Inkling 2 Mini (a 24-layer loop run
   three passes, 128 sigmoid-routed experts top-8) in IQR-V4 with incoai's
   DFlash2 drafter and the bf16 vision tower (`inkling-2-mini-iq4r-v4.rad`,
@@ -102,7 +106,7 @@ rootless podman needs:
 sudo pacman -S podman crun
 sudo ./setup.sh
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
-  podman pull docker.io/stilldeadcode/radiance@sha256:b613c28243102b0f748582cd52a9bdac086789f50e0d5ff370016fd152a39c4e)
+  podman pull docker.io/stilldeadcode/radiance@sha256:cd312e7a25a0b4f2d1e7a56c3a456d9eab5ba96baf088077af081227213c58ca)
 sudo ./setup.sh download qwen4-35b qwen3.8-flash-next qwen3.8-radiance gemma4-heretic   # 54 + 114 + 29 + 20 GiB
 sudo systemctl restart localllm
 ```
@@ -141,7 +145,7 @@ done
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
   podman run --rm --log-driver k8s-file \
     -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
-    docker.io/stilldeadcode/radiance@sha256:b613c28243102b0f748582cd52a9bdac086789f50e0d5ff370016fd152a39c4e \
+    docker.io/stilldeadcode/radiance@sha256:cd312e7a25a0b4f2d1e7a56c3a456d9eab5ba96baf088077af081227213c58ca \
     /src/bottlecapai/ThinkingCap-Qwen3.8-27B --draft-model /src/z-lab/Qwen3.8-27B-DFlash2 \
     --recipe /opt/radiance/share/radiance/recipes/q38-27b-iq8r-rtn.recipe \
     --set quantization_config.quant_method=w8a8 --set quantization_config.fmt=fwht128 \
@@ -151,33 +155,36 @@ sudo rm -rf $SRC   # once the .rad serves well
 
 ### Converting nanbeige4.3
 
-Both `nanbeige4.3` (`nanbeige4.3-33b-iq8r.rad`, ~34 GiB) and `nanbeige4.3-int4`
-(`nanbeige4.3-33b-int4.rad`, ~20 GiB) can be converted from the official bf16
-checkpoint (`Nanbeige/Nanbeige4.3-33B`), or `nanbeige4.3-int4` from
-`Nanbeige/Nanbeige4.3-33B-INT4`:
+Both `nanbeige4.3` (`nanbeige4.3-33b-iq8r-df2.rad`, ~34 GiB) and `nanbeige4.3-int4`
+(`nanbeige4.3-33b-w4nl-df2.rad`, ~20 GiB) are converted from the official bf16
+checkpoint (`Nanbeige/Nanbeige4.3-33B`) with `ProCreations/Nanbeige4.3-33B-DFlash2`
+merged in (needs Radiance 2.9.0):
 
 ```bash
 SRC=/opt/localllm/hf-src; sudo install -d -o localllm -g localllm $SRC
-sudo -u localllm bash -c 'source /opt/localllm/env && HF_TOKEN=$HF_TOKEN HF_XET_HIGH_PERFORMANCE=1 \
-  /opt/localllm/venv/bin/hf download Nanbeige/Nanbeige4.3-33B --local-dir "$1"' _ "$SRC/Nanbeige4.3-33B"
+for r in Nanbeige/Nanbeige4.3-33B ProCreations/Nanbeige4.3-33B-DFlash2; do
+  sudo -u localllm bash -c 'source /opt/localllm/env && HF_TOKEN=$HF_TOKEN HF_XET_HIGH_PERFORMANCE=1 \
+    /opt/localllm/venv/bin/hf download "$1" --local-dir "$2"' _ "$r" "$SRC/$r"
+done
 
-# 1. IQ8R (~34 GiB, 2 GPUs, ~33 tok/s decode):
+# 1. IQ8R + DFlash2 (~34 GiB, 2 GPUs, ~43-80 tok/s):
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
   podman run --rm --log-driver k8s-file \
     -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
-    docker.io/stilldeadcode/radiance@sha256:b613c28243102b0f748582cd52a9bdac086789f50e0d5ff370016fd152a39c4e \
-    /src/Nanbeige4.3-33B \
-    --recipe /opt/radiance/share/radiance/recipes/minicpm5-2b-iq8r.recipe \
-    -o /models/nanbeige4.3-33b-iq8r.rad)
+    docker.io/stilldeadcode/radiance@sha256:cd312e7a25a0b4f2d1e7a56c3a456d9eab5ba96baf088077af081227213c58ca \
+    /src/Nanbeige/Nanbeige4.3-33B \
+    --draft-model /src/ProCreations/Nanbeige4.3-33B-DFlash2 \
+    --recipe /opt/radiance/share/radiance/recipes/nanbeige4.3-33b-iq8r-df2.recipe \
+    -o /models/nanbeige4.3-33b-iq8r-df2.rad)
 
-# 2. INT4 (~20 GiB, 2 GPUs at 262K / ~53 tok/s, or 1 GPU at 131K / ~30 tok/s):
+# 2. 4-bit w4nl IQR + DFlash2 (~20 GiB, 2 GPUs at 262K / ~55-110 tok/s, or 1 GPU at 131K / ~32-63 tok/s):
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
   podman run --rm --log-driver k8s-file \
     -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
-    docker.io/stilldeadcode/radiance@sha256:b613c28243102b0f748582cd52a9bdac086789f50e0d5ff370016fd152a39c4e \
-    /src/Nanbeige4.3-33B \
-    --quant 'output.weight=rtn:codes=i8,group=128,scale=bf16,clamp=sym,rule=search' \
-    --quant 'blk.*.weight=rtn:codes=u4,zero=u8,group=128,scale=f16,transform=fwht128,rule=search' \
-    -o /models/nanbeige4.3-33b-int4.rad)
+    docker.io/stilldeadcode/radiance@sha256:cd312e7a25a0b4f2d1e7a56c3a456d9eab5ba96baf088077af081227213c58ca \
+    /src/Nanbeige/Nanbeige4.3-33B \
+    --draft-model /src/ProCreations/Nanbeige4.3-33B-DFlash2 \
+    --recipe /opt/radiance/share/radiance/recipes/nanbeige4.3-33b-w4nl-df2.recipe \
+    -o /models/nanbeige4.3-33b-w4nl-df2.rad)
 sudo rm -rf $SRC   # once the .rads serve well
 ```

@@ -27,8 +27,10 @@ declare -A PRESET=(
   [thinkingcap]="2|cmd|RAD_REPO=- MAXLEN=262144 /opt/localllm/serve-radiance.sh thinkingcap-qwen3.8-27b-iq8r-df2.rad --max-num-seqs 32 --kv-cache-dtype i8"
   [qwen3.8-radiance]="2|cmd|MAXLEN=262144 /opt/localllm/serve-radiance.sh qwen3.8-27b-iq8r-dflash.rad --max-num-seqs 32 --kv-cache-dtype i8"
   [gemma4-heretic]="2|cmd|RAD_REPO=keptn/gemma4-31b-heretic-ara-a4 MAXLEN=262144 /opt/localllm/serve-radiance.sh gemma4-31b-heretic-ara-a4.rad --max-num-seqs 8 --kv-cache-dtype i8 --vision-tower-placement ram --num-speculative-tokens 3 --max-num-batched-tokens 2048 --temp 1.0 --top-p 0.95 --top-k 64"
-  [nanbeige4.3]="2|cmd|RAD_REPO=- MAXLEN=262144 /opt/localllm/serve-radiance.sh nanbeige4.3-33b-iq8r.rad --max-num-seqs 8 --kv-cache-dtype i8 --temp 0.6 --top-p 0.95"
-  [nanbeige4.3-int4]="2|cmd|RAD_REPO=- MAXLEN=262144 /opt/localllm/serve-radiance.sh nanbeige4.3-33b-int4.rad --max-num-seqs 8 --kv-cache-dtype i8 --temp 0.6 --top-p 0.95"
+  # Nanbeige4.3-33B with ProCreations/Nanbeige4.3-33B-DFlash2 merged in; needs
+  # Radiance 2.9.0 (llama_fp8 DFlash2).
+  [nanbeige4.3]="2|cmd|RAD_REPO=- MAXLEN=262144 /opt/localllm/serve-radiance.sh nanbeige4.3-33b-iq8r-df2.rad --max-num-seqs 8 --kv-cache-dtype i8 --temp 0.6 --top-p 0.95"
+  [nanbeige4.3-int4]="2|cmd|RAD_REPO=- MAXLEN=262144 /opt/localllm/serve-radiance.sh nanbeige4.3-33b-w4nl-df2.rad --max-num-seqs 8 --kv-cache-dtype i8 --temp 0.6 --top-p 0.95"
   # Qwen4-35B-A3B in IQ8R-RTN with RadixArk's DFlash2 drafter merged in
   # (54.19 GiB incl. vision and the 19 GiB PLE n-gram table); the card's
   # two-R9700 serve: 16 sequences on i8 KV, 32 checkpoint slots. 512K context
