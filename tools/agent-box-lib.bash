@@ -853,7 +853,11 @@ _box_check_version() {
   (_box_npm_refresh) </dev/null >/dev/null 2>&1 &
   have="$(cat "$stamp")"
   want="$(cat "$(_box_npm_cache)" 2>/dev/null || true)"
-  [[ -n $have && -n $want && $have != "$want" ]] || return 0
+  [[ -n $have && -n $want ]] || return 0
+  # Only a newer registry version needs --rebuild. The image can be ahead — a
+  # version knob, or a lookup cached before the release the image installed.
+  [[ $(printf '%s\n%s\n' "$have" "$want" | sort -V | tail -1) == "$want" ]] || return 0
+  [[ $have != "$want" ]] || return 0
   profile="$(box_knob PROFILE)"
   echo "==> $BOX_IMAGE has $BOX_NPM_PKG $have, $BOX_NPM_TAG is $want;" \
     "update with: ${0##*/}${profile:+ --profile=$profile} --rebuild" >&2

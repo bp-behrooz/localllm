@@ -809,6 +809,14 @@ sudo container system dns delete host.container.internal" ]]
   [[ $output == *"claude-box --profile=data --rebuild"* ]]
 }
 
+@test "version: quiet when the image is ahead of the cached tag" {
+  export CL_BOX_RUNTIME=crun FAKE_AGENT_VERSION=2.1.10 FAKE_NPM_VERSION=2.1.5
+  run_box --shell -c true
+  wait_for_file "$XDG_STATE_HOME/agent-box/npm-@anthropic-ai_claude-code@latest"
+  run_box --shell -c true
+  [[ $status -eq 0 && $output != *"--rebuild"* ]]
+}
+
 @test "version: quiet when current, offline, or right after --rebuild" {
   export CL_BOX_RUNTIME=crun FAKE_AGENT_VERSION=2.1.5 FAKE_NPM_VERSION=2.1.5
   run_box --shell -c true
