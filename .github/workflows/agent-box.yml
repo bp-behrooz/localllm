@@ -23,12 +23,13 @@ concurrency:
   group: agent-box-${{ github.ref }}
   cancel-in-progress: false
 
-# Where the images go: agent-box/ from the default branch (what launches pull),
-# agent-box-dev/ from a manual run on any other branch, to try the pipeline
-# without touching the real tags. Try a dev image with
-# BOX_REGISTRY=ghcr.io/<owner>/agent-box-dev.
+# Where the images go: ghcr.io/<owner>/agent-box/<box>. The default branch
+# publishes <recipe> and latest; a manual run on any other branch appends
+# -dev (<recipe>-dev, latest-dev) to try the pipeline without touching the
+# real tags. Try a dev image with BOX_TAG_SUFFIX=-dev.
 env:
-  BOX_NS: ${{ github.ref_name == github.event.repository.default_branch && 'agent-box' || 'agent-box-dev' }}
+  PUBLISH_NS: agent-box
+  PUBLISH_TAG_SUFFIX: ${{ github.ref_name != github.event.repository.default_branch && '-dev' || '' }}
 
 jobs:
   stubs:
@@ -42,6 +43,8 @@ jobs:
 
   podman:
     runs-on: ubuntu-26.04
+    outputs:
+      boxes: ${{ steps.boxes.outputs.list }}
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
@@ -51,31 +54,36 @@ jobs:
       - run: bats tools/tests/integration.bats
         env:
           BOX_IT: 1
+      - id: boxes
+        run: printf 'list=%s\n' "$(printf '%s\n' tools/*-box | sed 's|.*/||' | jq -Rc . | jq -sc .)" >>"$GITHUB_OUTPUT"
 
   # The generic box images (base + agent, no machine state) to ghcr, for
-  # launches to pull instead of build: one job per architecture, then the
-  # multi-arch tags. Each image is tagged with its recipe stamp (tools/box-image
-  # recipe), which is exactly what a launch of this checkout asks for; the
-  # daily schedule republishes it when npm has moved under @latest. Only the
-  # default branch (and the schedule, which runs on it): unmerged code must
-  # not become latest, and a tag push has no paths filter to keep it out. A
-  # manual run on another branch publishes too, but to agent-box-dev/ (BOX_NS).
+  # launches to pull instead of build: one job per box and architecture, then
+  # the multi-arch tags. Each image is tagged with its recipe stamp
+  # (tools/box-image recipe), which is exactly what a launch of this checkout
+  # asks for; the daily schedule republishes it when npm has moved under
+  # @latest. Only the default branch (and the schedule, which runs on it):
+  # unmerged code must not become latest, and a tag push has no paths filter to
+  # keep it out. A manual run on another branch publishes too, with a -dev tag
+  # suffix (PUBLISH_TAG_SUFFIX).
   publish:
+    name: publish (${{ matrix.box }}, ${{ matrix.target.arch }})
     if: >-
       github.event_name == 'schedule' ||
       (github.ref_type == 'branch' &&
        (github.ref_name == github.event.repository.default_branch || github.event_name == 'workflow_dispatch'))
     needs: [stubs, podman]
-    timeout-minutes: 60
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
+        box: ${{ fromJson(needs.podman.outputs.boxes) }}
+        target:
           - runner: ubuntu-26.04
             arch: amd64
           - runner: ubuntu-24.04-arm
             arch: arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.target.runner }}
     permissions:
       contents: read
       packages: write
@@ -87,17 +95,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: printf '%s' "$GH_TOKEN" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
       - name: Build and push
+        env:
+          BOX: ${{ matrix.box }}
+          ARCH: ${{ matrix.target.arch }}
         run: |
-          for path in tools/*-box; do
-            box=${path##*/}
-            recipe=$(tools/box-image recipe "$box")
-            repo="ghcr.io/${{ github.repository_owner }}/$BOX_NS/$box"
-            ctx=$(mktemp -d)
-            tools/box-image dockerfile "$box" >"$ctx/Dockerfile"
-            podman build --platform "linux/${{ matrix.arch }}" -t "$repo:$recipe-${{ matrix.arch }}" "$ctx"
-            podman push "$repo:$recipe-${{ matrix.arch }}"
-            rm -rf "$ctx"
-          done
+          recipe=$(tools/box-image recipe "$BOX")
+          repo="ghcr.io/${{ github.repository_owner }}/$PUBLISH_NS/$BOX"
+          tag="$recipe${PUBLISH_TAG_SUFFIX}-$ARCH"
+          ctx=$(mktemp -d)
+          tools/box-image dockerfile "$BOX" >"$ctx/Dockerfile"
+          podman build --platform "linux/$ARCH" -t "$repo:$tag" "$ctx"
+          podman push --compression-format zstd "$repo:$tag"
+          rm -rf "$ctx"
 
   manifest:
     needs: publish
@@ -117,11 +126,13 @@ jobs:
           for path in tools/*-box; do
             box=${path##*/}
             recipe=$(tools/box-image recipe "$box")
-            repo="ghcr.io/${{ github.repository_owner }}/$BOX_NS/$box"
-            for tag in "$recipe" latest; do
+            repo="ghcr.io/${{ github.repository_owner }}/$PUBLISH_NS/$box"
+            for tag in "$recipe$PUBLISH_TAG_SUFFIX" "latest$PUBLISH_TAG_SUFFIX"; do
               podman manifest rm "$repo:$tag" 2>/dev/null || true
-              podman manifest create "$repo:$tag" "$repo:$recipe-amd64" "$repo:$recipe-arm64"
-              podman manifest push --all "$repo:$tag" "docker://$repo:$tag"
+              podman manifest create "$repo:$tag" \
+                "$repo:$recipe${PUBLISH_TAG_SUFFIX}-amd64" \
+                "$repo:$recipe${PUBLISH_TAG_SUFFIX}-arm64"
+              podman manifest push --format oci --all "$repo:$tag" "docker://$repo:$tag"
             done
           done
       # ghcr packages start private; a pull without a login needs them public.
@@ -133,8 +144,8 @@ jobs:
         run: |
           for path in tools/*-box; do
             box=${path##*/}
-            gh api -X PATCH "/user/packages/container/$BOX_NS%2F$box" -f visibility=public \
-              || echo "::warning::could not set $BOX_NS/$box public; flip it in the package settings"
+            gh api -X PATCH "/user/packages/container/$PUBLISH_NS%2F$box" -f visibility=public \
+              || echo "::warning::could not set $PUBLISH_NS/$box public; flip it in the package settings"
           done
       # ghcr has no retention setting of its own; this step is it. Moving a tag
       # leaves the version it was on untagged, and every tools/ change adds a
@@ -152,13 +163,15 @@ jobs:
           for path in tools/*-box; do
             box=${path##*/}
             recipe=$(tools/box-image recipe "$box")
-            keep=$(printf '["latest","%s","%s-amd64","%s-arm64"]' "$recipe" "$recipe" "$recipe")
+            keep=$(printf '["latest","%s","%s","%s","%s"]' \
+              "$recipe$PUBLISH_TAG_SUFFIX" "latest$PUBLISH_TAG_SUFFIX" \
+              "$recipe${PUBLISH_TAG_SUFFIX}-amd64" "$recipe${PUBLISH_TAG_SUFFIX}-arm64")
             # The listing is captured whole before anything is deleted: a
             # failed listing warns and skips the box (the images are already
             # pushed; pruning is housekeeping), and deleting mid-pagination
             # could shift pages and skip versions.
-            if ! gh api --paginate "/user/packages/container/$BOX_NS%2F$box/versions" >"$versions"; then
-              echo "::warning::could not list $BOX_NS/$box versions; skipping its prune"
+            if ! gh api --paginate "/user/packages/container/$PUBLISH_NS%2F$box/versions" >"$versions"; then
+              echo "::warning::could not list $PUBLISH_NS/$box versions; skipping its prune"
               continue
             fi
             jq -r --argjson keep "$keep" --arg untagged "$cutoff_u" --arg tagged "$cutoff_t" '
@@ -168,7 +181,7 @@ jobs:
                          or (.created_at < $tagged and ($t - $keep) == $t))
                 | .id' "$versions" \
               | while read -r id; do
-                  gh api -X DELETE "/user/packages/container/$BOX_NS%2F$box/versions/$id" \
-                    || echo "::warning::could not prune $BOX_NS/$box version $id"
+                  gh api -X DELETE "/user/packages/container/$PUBLISH_NS%2F$box/versions/$id" \
+                    || echo "::warning::could not prune $PUBLISH_NS/$box version $id"
                 done
           done

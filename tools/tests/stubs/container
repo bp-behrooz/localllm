@@ -27,7 +27,10 @@ image)
     # mis-tagged one). FAKE_INSPECT_OBJECT prints a lone object, not a list, as
     # some versions of the CLI do.
     ref="${*: -1}" recipe=
-    [[ $ref != */agent-box/*:* ]] || recipe="${FAKE_PULL_RECIPE-${ref##*:}}"
+    if [[ $ref == */*:* ]]; then
+      tag="${ref##*:}"
+      recipe="${FAKE_PULL_RECIPE-${tag%%-*}}"
+    fi
     out="$(printf '{"id":"fake","configuration":{"name":"box:latest","descriptor":{"digest":"sha256:fake"}},"variants":[{"platform":{"os":"linux","architecture":"arm64"},"digest":"sha256:fake","size":1,"config":{"architecture":"arm64","os":"linux","config":{"Labels":{"agent-box.entry":"%s","agent-box.ca":"%s","opencode-box.plugins":"%s","agent-box.bind0":"%s","pi-box.packages":"%s","agent-box.recipe":"%s"}}}}]}' \
       "${FAKE_ENTRY:-7}" "${FAKE_CA_STAMP-}" "${FAKE_OC_PLUGINS:-1}" "${FAKE_BIND0-1234}" "${FAKE_PI_PKGS:-1}" "$recipe")"
     if [[ -n ${FAKE_INSPECT_OBJECT-} ]]; then

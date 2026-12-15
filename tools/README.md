@@ -306,12 +306,12 @@ disables both defaults and opts back into real-token forwarding.
 ## Published images
 
 The generic half of every box image — the shared base and the agent, no
-machine state — is built by CI for amd64 and arm64 and pushed to
-`ghcr.io/bp-behrooz/agent-box/<box>`, tagged with the recipe's checksum
-(`tools/box-image recipe <box>`). A launch with no local image pulls that tag
-and layers only your `~/.box.*.dockerfile` additions on top: a new machine
-downloads instead of building, and every machine runs the same recipe. The
-proxy CA rides with the launch (see
+machine state — is built by CI for amd64 and arm64 (with `zstd`-compressed
+layers) and pushed to `ghcr.io/bp-behrooz/agent-box/<box>`, tagged with the
+recipe's checksum (`tools/box-image recipe <box>`). A launch with no local image
+pulls that tag and layers only your `~/.box.*.dockerfile` additions on top: a
+new machine downloads instead of building, and every machine runs the same
+recipe. The proxy CA rides with the launch (see
 [the proxy guide](proxy.md#fencing-and-trust)), so nothing in the image ties
 it to one machine.
 
@@ -320,21 +320,22 @@ it to one machine.
   to the base or an agent tail, a `*_BOX_VERSION` pin — simply misses, and the
   box builds locally as before. Offline, the build is the fallback too.
 - `BOX_NO_PULL=1` skips the registry entirely; `BOX_REGISTRY=<path>` pulls
-  from another repository path (a fork's own CI publishes under its owner).
-  Both are unprefixed, shared by every box.
+  from another repository path (a fork's own CI, say); `BOX_TAG_SUFFIX=<suffix>`
+  appends a suffix to the pulled recipe tag. All three are unprefixed, shared
+  by every box.
 - The daily CI schedule republishes a recipe when npm has moved under
   `@latest`; the launch's staleness warning names `--rebuild`, which now
   means a fresh pull. Nothing republishes onto a machine on its own: an
   existing image stays until `--rebuild`.
 - ghcr keeps nothing forever: CI prunes untagged versions after a week and
-  superseded recipe tags after two weeks. The tags the current checkout
-  publishes under stay however old they are; a checkout older than the
-  retention whose recipe was pruned falls back to a local build.
+  superseded recipe/`-dev` tags after two weeks. `latest` and the tags the
+  current checkout publishes under stay however old they are; a checkout older
+  than the retention whose recipe was pruned falls back to a local build.
 - `tools/box-image dockerfile <box>` prints exactly what CI builds.
-- Only the default branch publishes there. A manual run of the workflow on
-  another branch publishes to `agent-box-dev/` instead, to try the pipeline
-  without touching the real tags: launch with
-  `BOX_REGISTRY=ghcr.io/bp-behrooz/agent-box-dev` to pull from it.
+- Only the default branch publishes to the main tags. A manual run of the
+  workflow on another branch appends `-dev` (`<recipe>-dev`, `latest-dev`) to
+  try the pipeline without touching the real tags: launch with
+  `BOX_TAG_SUFFIX=-dev` to pull from it.
 
 ## Customizing a box
 
@@ -379,8 +380,8 @@ does not (it writes to `/usr`).
 
 Each script's header lists its own extras (models, approval prompts, ...).
 pi-box, opencode-box and ocr-box also read `LOCAL_LLM_URL` and
-`LOCAL_LLM_API_KEY`, unprefixed; every box reads `BOX_NO_PULL` and
-`BOX_REGISTRY` (see [Published images](#published-images)).
+`LOCAL_LLM_API_KEY`, unprefixed; every box reads `BOX_NO_PULL`,
+`BOX_REGISTRY` and `BOX_TAG_SUFFIX` (see [Published images](#published-images)).
 
 **4. The image.** For apt packages or anything outside `$HOME`, add
 Dockerfile lines to `~/.box.default.dockerfile` (every box) and/or

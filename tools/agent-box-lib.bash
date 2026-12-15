@@ -515,13 +515,30 @@ ENV DEBIAN_FRONTEND=noninteractive
 # has no CA bundle yet, so this first run skips peer verification; apt checks
 # every package against the archive's GPG signatures, not TLS, so that is no
 # weaker than the http it replaces. Later apt runs verify, ca-certificates being in.
+# Split into ~45-85 MiB layers so pulls stream in parallel instead of waiting
+# on one ~330 MiB blob.
 RUN sed -i 's|http://|https://|' /etc/apt/sources.list.d/ubuntu.sources \
  && apt-get -o Acquire::https::Verify-Peer=false update \
  && apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends \
-      build-essential ca-certificates curl git ripgrep fd-find jq openssh-client \
-      python3 unzip less nodejs npm socat \
-      docker.io docker-compose-v2 docker-buildx \
+      ca-certificates curl git ripgrep fd-find jq openssh-client \
+      python3 unzip less socat \
  && ln -s /usr/bin/fdfind /usr/local/bin/fd \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends nodejs npm \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends docker.io \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends docker-compose-v2 docker-buildx \
  && rm -rf /var/lib/apt/lists/*
 
 # GitHub CLI: Ubuntu's own package lags years behind, so use GitHub's repo
@@ -882,13 +899,14 @@ _box_image_exists() {
 # moves under it). Failure — offline, BOX_NO_PULL=1, a recipe the registry
 # can't have (a local edit, a version knob) — leaves the caller to build.
 _box_pull_generic() {
-  local repo ref digest
+  local repo stamp ref digest
   BOX_GENERIC_REF=
   if [[ ${BOX_NO_PULL:-0} == 1 ]]; then
     return 1
   fi
   repo="$(_box_registry_repo)"
-  ref="$repo:$(_box_recipe_stamp)"
+  stamp="$(_box_recipe_stamp)"
+  ref="$repo:$stamp${BOX_TAG_SUFFIX:-}"
   echo "==> pulling $ref" >&2
   local recipe json
   if [[ ${BOX_CTR[0]} == podman ]]; then
@@ -914,8 +932,8 @@ print(json.load(sys.stdin).get("agent-box.recipe", ""))' 2>/dev/null)" || recipe
   # The registry is trusted to serve what CI pushed; this catches a wrong or
   # mis-tagged image, not a malicious one (that would take signing). The
   # recipe label is what box-image stamps on every published image.
-  if [[ $recipe != "${ref##*:}" ]]; then
-    echo "warning: $ref carries recipe '${recipe:-none}', not ${ref##*:}; building locally instead" >&2
+  if [[ $recipe != "$stamp" ]]; then
+    echo "warning: $ref carries recipe '${recipe:-none}', not $stamp; building locally instead" >&2
     return 1
   fi
   if [[ $digest == sha256:* ]]; then
@@ -934,7 +952,7 @@ _box_drop_stale_pulls() {
   [[ ${BOX_CTR[0]} == podman ]] || return 0
   local repo keep tag
   repo="$(_box_registry_repo)"
-  keep="$repo:$(_box_recipe_stamp)"
+  keep="$repo:$(_box_recipe_stamp)${BOX_TAG_SUFFIX:-}"
   while IFS= read -r tag; do
     [[ $tag == "$repo:"* && $tag != "$keep" && $tag != *'<none>' ]] || continue
     podman image untag "$tag" "$tag" >/dev/null 2>&1 || true

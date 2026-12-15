@@ -234,6 +234,27 @@ dind_args() {
   call_lacks '<none>'
 }
 
+@test "registry: BOX_TAG_SUFFIX pulls suffixed tags and keeps them on prune" {
+  local recipe repo=ghcr.io/bp-behrooz/agent-box/claude-box platform
+  recipe=$(bash "$TOOLS/box-image" recipe claude-box)
+  for platform in as_linux as_mac; do
+    "$platform"
+    export CL_BOX_RUNTIME=crun
+    rm -f "$FAKE_DIR/image-built" "$FAKE_DIR/pulls" "$FAKE_DIR/calls"
+    FAKE_NO_IMAGE=1 BOX_TAG_SUFFIX=-dev FAKE_REPO_TAGS="$repo:$recipe"$'\n'"$repo:111-dev"$'\n'"$repo:$recipe-dev" run_box --shell -c true
+    [[ $status -eq 0 ]]
+    grep -qx "$repo:$recipe-dev" "$FAKE_DIR/pulls"
+    if [[ $platform == as_linux ]]; then
+      head -1 "$FAKE_DIR/Dockerfile" | grep -qx "FROM $repo@sha256:fakepull"
+      call_has "image untag $repo:$recipe $repo:$recipe"
+      call_has "image untag $repo:111-dev $repo:111-dev"
+      call_lacks "image untag $repo:$recipe-dev"
+    else
+      head -1 "$FAKE_DIR/Dockerfile" | grep -qx "FROM $repo@sha256:fake"
+    fi
+  done
+}
+
 @test "box-image: only a *-box is a box" {
   run bash "$TOOLS/box-image" dockerfile box-proxy
   [[ $status -eq 1 && $output == "unknown box: box-proxy" ]]

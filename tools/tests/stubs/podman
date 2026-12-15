@@ -63,9 +63,11 @@ image)
       echo "sha256:fakepull"
     elif [[ $* == *agent-box.recipe* ]]; then
       # a published image carries the recipe it was pulled under, unless
-      # FAKE_PULL_RECIPE says otherwise (a mis-tagged image)
+      # FAKE_PULL_RECIPE says otherwise (a mis-tagged image). Strip any -dev
+      # tag suffix: the image label is always the bare recipe checksum.
       ref="${*: -1}"
-      echo "${FAKE_PULL_RECIPE-${ref##*:}}"
+      tag="${ref##*:}"
+      echo "${FAKE_PULL_RECIPE-${tag%%-*}}"
     elif [[ $* == *'json .Config.Labels'* ]]; then
       printf '{"agent-box.entry":"%s","agent-box.ca":"%s","opencode-box.plugins":"%s","agent-box.bind0":"%s","pi-box.packages":"%s"}\n' \
         "${FAKE_ENTRY:-7}" "${FAKE_CA_STAMP-}" "${FAKE_OC_PLUGINS:-1}" "${FAKE_BIND0-1234}" "${FAKE_PI_PKGS:-1}"
