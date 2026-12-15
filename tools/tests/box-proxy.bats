@@ -530,3 +530,18 @@ c["custom_providers"]["localllm"]["api_key"]="legacy-local-key";json.dump(c,open
   grep -qx -- "$net" "$FAKE_DIR/proxy.args"
   grep -q "^HTTPS_PROXY=http://127.0.0.2:8080$" "$FAKE_DIR/run.args"
 }
+
+@test "proxy: malformed config names the file instead of a traceback" {
+  export CL_BOX_RUNTIME=crun
+  proxy_stub
+  printf '{\n  "allow": "none"\n  "rules": []\n}\n' >"$BATS_TEST_TMPDIR/proxy.json"
+  run_box --proxy="$BATS_TEST_TMPDIR/proxy.json" --shell -c true
+  [[ $status -ne 0 ]]
+  [[ $output == *"error: --proxy: $BATS_TEST_TMPDIR/proxy.json is not valid JSON"* ]]
+  [[ $output != *"Traceback"* ]]
+  echo '[]' >"$BATS_TEST_TMPDIR/proxy.json"
+  run_box --proxy="$BATS_TEST_TMPDIR/proxy.json" --shell -c true
+  [[ $status -ne 0 ]]
+  [[ $output == *"error: --proxy: $BATS_TEST_TMPDIR/proxy.json must be a JSON object"* ]]
+  [[ $output != *"Traceback"* ]]
+}

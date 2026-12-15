@@ -1926,7 +1926,16 @@ _box_proxy_start() {
   BOX_RUN_ARGS+=(--env BOX_CA_REQUIRED=1)
   local metadata
   metadata="$(python3 -c 'import json,os,sys
-c = json.load(open(sys.argv[1]))
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8") as f:
+        c = json.load(f)
+except OSError as e:
+    sys.exit(f"error: --proxy: cannot read {path}: {e.strerror or e}")
+except ValueError as e:
+    sys.exit(f"error: --proxy: {path} is not valid JSON ({e})")
+if not isinstance(c, dict):
+    sys.exit(f"error: --proxy: {path} must be a JSON object")
 p = (c.get("journal") or {}).get("path")
 d = os.path.realpath(os.path.dirname(os.path.abspath(os.path.expanduser(p)))) if p else ""
 home = os.path.realpath(os.path.expanduser("~"))
