@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Stands in for Apple's container CLI, as stubs/podman does for podman. A run
 # of the proxy container (its name holds -proxy-) is recorded in
 # $FAKE_DIR/proxy.args and listens where the launch will look for it.
@@ -81,21 +81,22 @@ run)
   if [[ $name == *-proxy-* ]]; then
     printf '%s\n' "$@" >"$FAKE_DIR/proxy.args"
     # -p <host-ip>:<host-port>:8080 decides where it listens; the launch dials
-    # that address, so the stub has to be there. Otherwise the address it
-    # reports from inspect.
-    addr=127.0.0.2 port=8080 prev=
+    # that address, so the stub has to be there.
+    addr= port= prev=
     for a in "$@"; do
       if [[ $prev == -p && $a =~ ^([0-9.]+):([0-9]+):8080$ ]]; then
         addr=${BASH_REMATCH[1]} port=${BASH_REMATCH[2]}
       fi
       prev=$a
     done
-    nohup python3 -c 'import socket,sys,time
+    if [[ -n $port ]]; then
+      nohup python3 -c 'import socket,sys,time
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind((sys.argv[1], int(sys.argv[2]))); s.listen(); time.sleep(300)' "$addr" "$port" \
-      </dev/null >/dev/null 2>&1 &
-    echo $! >>"$FAKE_DIR/proxy.pids"
-    disown
+        </dev/null >/dev/null 2>&1 &
+      echo $! >>"$FAKE_DIR/proxy.pids"
+      disown
+    fi
     exit 0
   fi
   printf '%s\n' "$@" >"$FAKE_DIR/run.args"

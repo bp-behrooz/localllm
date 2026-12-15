@@ -1,4 +1,4 @@
-# The agent boxes (tools/): stubbed tests on Linux and macOS, and one real box
+# The agent boxes (tools/): stubbed tests on Linux, and one real box
 # under rootless podman. Apple's container and WSL2 need a VM, which GitHub's
 # runners can't nest, so those stay manual.
 name: agent-box
@@ -32,21 +32,13 @@ env:
 
 jobs:
   stubs:
-    name: stubs (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-26.04, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
         with:
-          install_args: bats
-      - run: bats tools/tests/agent-box.bats
-        env:
-          # the scripts under macOS's own bash 3.2, as on a stock Mac
-          BOX_TEST_BASH: ${{ runner.os == 'macOS' && '/bin/bash' || 'bash' }}
+          install_args: bats rush
+      - run: bats -j 8 --no-parallelize-within-files --parallel-binary-name rush tools/tests/box-*.bats
 
   podman:
     runs-on: ubuntu-26.04

@@ -15,7 +15,7 @@ setup() {
   unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
   local v
   for v in $(compgen -v | grep '_BOX_'); do unset "$v"; done
-  unset SSH_AUTH_SOCK GH_TOKEN QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY QWENCLOUD_BASE_URL
+  unset BOX_FWD_TRIES BOX_IP_TRIES BOX_NO_PULL BOX_REGISTRY SSH_AUTH_SOCK GH_TOKEN QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY QWENCLOUD_BASE_URL
   # A project of its own, beside $HOME: a launch from above $HOME stops to ask.
   mkdir -p "$BATS_TEST_TMPDIR/work"
   cd "$BATS_TEST_TMPDIR/work" || return
@@ -102,4 +102,118 @@ git_q() { git -c user.name=t -c user.email=t@example.com "$@" -q; }
 make_repo() {
   git init -q "$1"
   git_q -C "$1" commit --allow-empty -m init
+}
+
+# this host's socat/netstat stand-ins. socat says what it would serve, warns on
+# stderr as the real one does, and stays up a moment; unless FAKE_SOCAT_DEAD is
+# set, it notes the port it listens on. netstat lists those, and $FAKE_LISTEN
+# ("addr.port" words), the way macOS does.
+fake_mac_tools() {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  cat >"$BATS_TEST_TMPDIR/bin/socat" <<'EOF'
+#!/bin/sh
+echo "$*" >>"$FAKE_DIR/socat.calls"
+case $1 in TCP-LISTEN:*)
+  l=${1#TCP-LISTEN:}
+  [ -n "${FAKE_SOCAT_DEAD-}" ] || echo "192.168.64.1.${l%%,*}" >>"$FAKE_DIR/listening" ;;
+esac
+echo "socat W refusing connection due to range option" >&2
+[ -n "${FAKE_SOCAT_DEAD-}" ] || sleep 3
+EOF
+  cat >"$BATS_TEST_TMPDIR/bin/netstat" <<'EOF'
+#!/bin/sh
+for a in $FAKE_LISTEN $(cat "$FAKE_DIR/listening" 2>/dev/null); do
+  echo "tcp4       0      0  $a      *.*      LISTEN"
+done
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/"*
+  export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+}
+
+# a Unix socket at $1, as an ssh-agent or Docker would leave
+make_sock() {
+  python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$1"
+}
+
+# --sync-only stops before the runtime, so a plain file answers the server:
+# sync_models fetches <root>/model/info, and urllib reads file:// URLs.
+# Shared by every box that syncs models.
+llm_serve() {
+  local json m
+  for m in "$@"; do
+    json+="{\"model_name\":\"$m\",\"model_info\":{\"max_input_tokens\":32768}},"
+  done
+  mkdir -p "$BATS_TEST_TMPDIR/llm/model"
+  printf '{"data":[%s]}' "${json%,}" >"$BATS_TEST_TMPDIR/llm/model/info"
+}
+
+# A full launch against the stubs: ensure_settings writes the config, box_run
+# records what the box would be started with.
+oc_run() {
+  export OC_BOX_HOME="$BATS_TEST_TMPDIR/oc-home" OC_BOX_RUNTIME=crun \
+    LOCAL_LLM_URL="file://$BATS_TEST_TMPDIR/llm/v1" LOCAL_LLM_API_KEY=sk-test
+  run bash "$TOOLS/opencode-box" --no-proxy "$@"
+}
+
+# A stub that takes the port box-proxy was given and listens on it, so the
+# launch's readiness check passes without mitmproxy installed.
+proxy_stub() {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  cat >"$BATS_TEST_TMPDIR/bin/proxy-stub" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_DIR/proxy.calls"
+addr=${5:?}
+exec python3 -c 'import socket,sys,time
+a, _, p = sys.argv[1].rpartition(":")
+s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind((a or "127.0.0.1", int(p))); s.listen(); time.sleep(30)' "$addr"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/proxy-stub"
+  export BOX_PROXY_CMD="$BATS_TEST_TMPDIR/bin/proxy-stub"
+  # A CA of this launch's own, and the label a matching image would carry.
+  export BOX_PROXY_CONFDIR="$BATS_TEST_TMPDIR/mitm"
+  mkdir -p "$BOX_PROXY_CONFDIR"
+  printf -- '-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----\n' \
+    >"$BOX_PROXY_CONFDIR/mitmproxy-ca-cert.pem"
+  printf -- 'fake key\n' >"$BOX_PROXY_CONFDIR/mitmproxy-ca-key.pem"
+  cat "$BOX_PROXY_CONFDIR"/mitmproxy-ca-{key,cert}.pem >"$BOX_PROXY_CONFDIR/mitmproxy-ca.pem"
+  if command -v sha256sum >/dev/null 2>&1; then
+    export FAKE_CA_STAMP="$(sha256sum "$BOX_PROXY_CONFDIR/mitmproxy-ca-cert.pem" | cut -c1-16)"
+  else
+    export FAKE_CA_STAMP="$(shasum -a 256 "$BOX_PROXY_CONFDIR/mitmproxy-ca-cert.pem" | cut -c1-16)"
+  fi
+}
+
+# a secret-tool that keeps each secret in a file named after its account
+fake_secret_tool() {
+  mkdir -p "$BATS_TEST_TMPDIR/bin" "$FAKE_DIR/secrets"
+  cat >"$BATS_TEST_TMPDIR/bin/secret-tool" <<'EOF'
+#!/bin/bash
+f="$FAKE_DIR/secrets/$(printf %s "${!#}" | tr / _)"
+case $1 in
+  store) cat >"$f" ;;
+  lookup) [ -f "$f" ] && cat "$f" ;;
+  clear) rm "$f" ;;
+esac
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/secret-tool"
+  export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+}
+
+pi_sync() {
+  export PI_BOX_HOME="$BATS_TEST_TMPDIR/pi-home" \
+    LOCAL_LLM_URL="file://$BATS_TEST_TMPDIR/llm/v1" LOCAL_LLM_API_KEY=sk-test
+  run bash "$TOOLS/pi-box" --sync-only
+}
+
+pi_run() {
+  export PI_BOX_HOME="$BATS_TEST_TMPDIR/pi-home" PI_BOX_RUNTIME=crun \
+    LOCAL_LLM_URL="file://$BATS_TEST_TMPDIR/llm/v1" LOCAL_LLM_API_KEY=sk-test
+  run bash "$TOOLS/pi-box" --no-proxy "$@"
+}
+
+oc_sync() {
+  export OC_BOX_HOME="$BATS_TEST_TMPDIR/oc-home" \
+    LOCAL_LLM_URL="file://$BATS_TEST_TMPDIR/llm/v1" LOCAL_LLM_API_KEY=sk-test
+  run bash "$TOOLS/opencode-box" --sync-only
 }

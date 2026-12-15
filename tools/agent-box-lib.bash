@@ -1289,7 +1289,7 @@ _box_mac_forwards() {
   pids="$(mktemp "${TMPDIR:-/tmp}/agent-box-fwd.XXXXXX")"
   (
     ip=${2-}
-    for ((i = 0; i < 1200; i++)); do
+    for ((i = 0; i < ${BOX_FWD_TRIES:-1200}; i++)); do
       [[ -z $ip ]] || break
       ip="$(container ls 2>/dev/null | awk -v n="$name" \
         '$1 == n && $5 == "running" && $6 ~ /^[0-9.]+\// { sub(/\/.*/, "", $6); print $6 }')"
@@ -2198,7 +2198,7 @@ _box_default_net() {
 
 _box_container_ip() {
   local name="$1" net="$2" i ip=
-  for ((i = 0; i < 50; i++)); do
+  for ((i = 0; i < ${BOX_IP_TRIES:-50}; i++)); do
     if [[ ${BOX_CTR[0]} == podman ]]; then
       ip="$(podman inspect --format "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" \
         "$name" 2>/dev/null)"
