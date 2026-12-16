@@ -11,8 +11,8 @@ RDNA4 kernels and speculative decoding:
 
 - `qwen4-35b` (preloaded): Qwen4-35B-A3B in IQ8R-RTN (data-free RTN int8 with
   scale search, Hadamard-rotated; 54.19 GiB incl. the bf16 vision tower and the
-  19.07 GiB PLE n-gram table) with RadixArk's DFlash2 block-diffusion drafter
-  merged into the one container (`qwen4-35b-a3b-iq8r-df2.rad`). The same
+  19.07 GiB PLE n-gram table) with incoai's DFlash2 block-diffusion drafter
+  merged into the one container (`qwen4-35b-a3b-iq8r-df2-1215.rad`). The same
   `qwen4exp` architecture as Flash-Next, but the weights fit both 32 GB cards
   without a host pool. 16 sequences on the `i8` KV pool and 32 checkpoint slots
   in pinned host memory (the card's two-R9700 serve), at 512K context rather
@@ -106,7 +106,7 @@ rootless podman needs:
 sudo pacman -S podman crun
 sudo ./setup.sh
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
-  podman pull docker.io/stilldeadcode/radiance@sha256:cd312e7a25a0b4f2d1e7a56c3a456d9eab5ba96baf088077af081227213c58ca)
+  podman pull docker.io/stilldeadcode/radiance@sha256:b2faff5c248335e575bbbec60327ccfa6848bce42ab2f016a3abe58795acfa44)
 sudo ./setup.sh download qwen4-35b qwen3.8-flash-next qwen3.8-radiance gemma4-heretic   # 54 + 114 + 29 + 20 GiB
 sudo systemctl restart localllm
 ```
@@ -145,7 +145,7 @@ done
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
   podman run --rm --log-driver k8s-file \
     -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
-    docker.io/stilldeadcode/radiance@sha256:cd312e7a25a0b4f2d1e7a56c3a456d9eab5ba96baf088077af081227213c58ca \
+    docker.io/stilldeadcode/radiance@sha256:b2faff5c248335e575bbbec60327ccfa6848bce42ab2f016a3abe58795acfa44 \
     /src/bottlecapai/ThinkingCap-Qwen3.8-27B --draft-model /src/z-lab/Qwen3.8-27B-DFlash2 \
     --recipe /opt/radiance/share/radiance/recipes/q38-27b-iq8r-rtn.recipe \
     --set quantization_config.quant_method=w8a8 --set quantization_config.fmt=fwht128 \
@@ -171,7 +171,7 @@ done
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
   podman run --rm --log-driver k8s-file \
     -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
-    docker.io/stilldeadcode/radiance@sha256:cd312e7a25a0b4f2d1e7a56c3a456d9eab5ba96baf088077af081227213c58ca \
+    docker.io/stilldeadcode/radiance@sha256:b2faff5c248335e575bbbec60327ccfa6848bce42ab2f016a3abe58795acfa44 \
     /src/Nanbeige/Nanbeige4.3-33B \
     --draft-model /src/ProCreations/Nanbeige4.3-33B-DFlash2 \
     --recipe /opt/radiance/share/radiance/recipes/nanbeige4.3-33b-iq8r-df2.recipe \
@@ -181,7 +181,7 @@ done
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
   podman run --rm --log-driver k8s-file \
     -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
-    docker.io/stilldeadcode/radiance@sha256:cd312e7a25a0b4f2d1e7a56c3a456d9eab5ba96baf088077af081227213c58ca \
+    docker.io/stilldeadcode/radiance@sha256:b2faff5c248335e575bbbec60327ccfa6848bce42ab2f016a3abe58795acfa44 \
     /src/Nanbeige/Nanbeige4.3-33B \
     --draft-model /src/ProCreations/Nanbeige4.3-33B-DFlash2 \
     --recipe /opt/radiance/share/radiance/recipes/nanbeige4.3-33b-w4nl-df2.recipe \
