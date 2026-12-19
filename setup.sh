@@ -62,6 +62,13 @@ declare -A PRESET=(
   [inkling-2-mini]="1|cmd|MAXLEN=262144 /opt/localllm/serve-radiance.sh inkling-2-mini-iq4r-v4.rad --max-num-seqs 8 --kv-cache-dtype i8 --num-speculative-tokens 7 --draft-window adaptive"
   # Flint keeps the pinned engine's sequence/batch defaults; remeasure on pin bumps.
   [flint]="2|cmd|MAXLEN=262144 /opt/localllm/serve-radiance.sh flint-iq8r.rad --kv-cache-dtype i8"
+  # Mistral 5 Nano (95B-A7B, NemoChonk-Nano-95B-A7B-Preview) in IQ8R-RTN trunk +
+  # native OCP MXFP4 routed experts + coupled 2-bit MTP drafter + bf16 Pixtral
+  # vision tower (55.16 GiB). The card's two-R9700 serve: expert_tiered with a
+  # 6 GiB pinned host pool for overflow experts, vision tower and embeddings in
+  # RAM, native 528-byte FP8 sparse MQA KV at 512K context (trained to 1M), spanned prefills, and
+  # coupled traversal-verified adaptive-depth MTP drafting. Needs Radiance 2.11.0.
+  [mistral-5-nano]="2|cmd|MAXLEN=524288 /opt/localllm/serve-radiance.sh mistral-5-nano-iq8r-rtn.rad --tp-wire exact --placement expert_tiered --host-pool-mib 6144 --kv-cache-dtype fp8 --vision-tower-placement ram --embedding-placement ram --max-num-seqs 8 --max-num-batched-tokens 4096 --prefill-span 4 --prefill-span-min 0 --prefill-span-pass step --prefill-span-first on --prefill-tail-snapshot off --checkpoint-dtype bf16 --num-speculative-tokens 7 --draft-coupling on --draft-verify traversal --draft-window fixed --draft-depth adaptive --draft-depth-stop 0.90 --draft-depth-lag 1 --draft-depth-load on --draft-depth-load-from 4 --draft-hybrid on"
 )
 
 # Optional per-preset thinking/reasoning capabilities, published via /model/info:
@@ -84,6 +91,7 @@ declare -A PRESET_THINKING=(
   [ornith-1.5]="off,high|high"
   [inkling-2-mini]="off,minimal,low,medium,high,xhigh|high"
   [flint]="high|high"
+  [mistral-5-nano]="low,high,max|high"
 )
 
 # preloaded by the pool at startup (space-separated preset names)

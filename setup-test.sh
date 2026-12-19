@@ -32,6 +32,8 @@ is_radiance flint || fail "flint radiance preset not detected"
 is_radiance qwen4-35b || fail "qwen4-35b radiance preset not detected"
 [[ $RAD == qwen4-35b-a3b-iq8r-df2-1215.rad ]] || fail "wrong qwen4 RAD: $RAD"
 [[ $RAD_REPO == StillDeadcode/qwen4-35b-a3b-iq8r-rtn ]] || fail "wrong qwen4 RAD_REPO: $RAD_REPO"
+is_radiance mistral-5-nano || fail "mistral-5-nano radiance preset not detected"
+[[ $RAD == mistral-5-nano-iq8r-rtn.rad && $RAD_REPO == StillDeadcode/mistral-5-nano-iq8r-rtn ]] || fail "wrong mistral-5-nano RAD/RAD_REPO: $RAD / $RAD_REPO"
 
 PRESET+=(
   [g]="1|org/x-GGUF:Q4_K_M|-c 4096"

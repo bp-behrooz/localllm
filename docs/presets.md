@@ -89,6 +89,17 @@ RDNA4 kernels and speculative decoding:
   layers at window 513 and 14 full NoPE layers) in IQ8R (`flint-iq8r.rad`,
   37.9 GiB, Hadamard-rotated int8 trunk and experts), 2 GPUs, 256K context
   (~147 tok/s decode on two R9700s).
+- `mistral-5-nano`: Mistral 5 Nano (95B-A7B, `NemoChonk-Nano-95B-A7B-Preview`)
+  in IQ8R-RTN (`mistral-5-nano-iq8r-rtn.rad`, 55.16 GiB: Hadamard-rotated int8
+  trunk and MTP linears, unrotated int8 `lm_head`, native OCP MXFP4 routed
+  experts, coupled 2-bit MTP draft head, bf16 Pixtral vision tower). Two cards
+  with `expert_tiered` placement and a 6 GiB pinned host pool (`--host-pool-mib
+  6144`) for overflow experts, vision tower and embeddings in RAM, native
+  528-byte FP8 KV cache (`--kv-cache-dtype fp8`) at 512K context (trained to 1M) and up to 8
+  sequences, spanned prefills (`--prefill-span 4`, `bf16` checkpoints), and
+  coupled traversal-verified adaptive-depth MTP drafting (`--num-speculative-tokens
+  7`, `--draft-hybrid on`). Reasoning effort is `low`, `high` (default), or `max`
+  (no off level). Needs Radiance 2.11.0.
 
 A preset whose `.rad` isn't in a `StillDeadcode/<name>` repo names its repo
 with `RAD_REPO=<owner/repo>` in the cmd, as `gemma4-heretic` does;
