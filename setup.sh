@@ -24,7 +24,6 @@ GPUS=(0 1)
 # the repo a RAD_REPO=<owner/repo> in the cmd names; RAD_REPO=- for one
 # converted locally) into /opt/localllm/models and `remove` deletes it again.
 declare -A PRESET=(
-  [thinkingcap]="2|cmd|RAD_REPO=- MAXLEN=262144 /opt/localllm/serve-radiance.sh thinkingcap-qwen3.8-27b-iq8r-df2.rad --max-num-seqs 32 --kv-cache-dtype i8"
   [qwen3.8-radiance]="2|cmd|MAXLEN=262144 /opt/localllm/serve-radiance.sh qwen3.8-27b-iq8r-dflash.rad --max-num-seqs 32 --kv-cache-dtype i8"
   [gemma4-heretic]="2|cmd|RAD_REPO=keptn/gemma4-31b-heretic-ara-a4 MAXLEN=262144 /opt/localllm/serve-radiance.sh gemma4-31b-heretic-ara-a4.rad --max-num-seqs 8 --kv-cache-dtype i8 --vision-tower-placement ram --num-speculative-tokens 3 --max-num-batched-tokens 2048 --temp 1.0 --top-p 0.95 --top-k 64"
   # Nanbeige4.3-33B with ProCreations/Nanbeige4.3-33B-DFlash2 merged in; needs
@@ -50,9 +49,6 @@ declare -A PRESET=(
   # sequences sharing the i8 KV pool (~380K tokens on one 32 GB card). The repo
   # holds all IQR-V4 sizes, not just this file, hence RAD_REPO.
   [qwen3.8-iq4r]="1|cmd|RAD_REPO=StillDeadcode/qwen3.8-27b-iqr-v4 MAXLEN=262144 /opt/localllm/serve-radiance.sh qwen3.8-27b-iq4r-l-v4.rad --max-num-seqs 8 --kv-cache-dtype i8"
-  # The other one-card option: a 35B-A3B MoE whose 4-bit experts fit with room
-  # for 262K. The card's coding settings; thinking stays on by default.
-  [ornith-1.5]="1|cmd|RAD_REPO=keptn/ornith-1.5-35b-a3b-w4a8 MAXLEN=262144 /opt/localllm/serve-radiance.sh ornith-1.5-35b-a3b-w4a8.rad --max-num-seqs 8 --kv-cache-dtype i8 --num-speculative-tokens 3 --max-num-batched-tokens 2048 --temp 0.6 --top-p 0.95 --top-k 20 --presence-penalty 0"
   # Thinking Machines' Inkling 2 Mini: IQR-V4 experts, int8 trunk, DFlash2
   # drafter, vision tower (14.4 GiB), one card. The card says up to 1M ctx,
   # but a 1M sequence's i8 KV alone is ~16 GiB (8 full-attn applications),
@@ -60,8 +56,12 @@ declare -A PRESET=(
   # container's --max-ctx 200000 only sized the convert), so this is free.
   # Upstream says serve it with the adaptive draft window at 7 spec tokens.
   [inkling-2-mini]="1|cmd|MAXLEN=262144 /opt/localllm/serve-radiance.sh inkling-2-mini-iq4r-v4.rad --max-num-seqs 8 --kv-cache-dtype i8 --num-speculative-tokens 7 --draft-window adaptive"
-  # Flint keeps the pinned engine's sequence/batch defaults; remeasure on pin bumps.
-  [flint]="2|cmd|MAXLEN=262144 /opt/localllm/serve-radiance.sh flint-iq8r.rad --kv-cache-dtype i8"
+  # Recursive Flint 1.1 (39.8B-A2.5B) in IQ8R with incoai's DFlash2 drafter
+  # merged in (38.69 GiB, Radiance PR #1441). Trained at block 8 (default depth
+  # 7), which fans out across the 256 experts and runs slower than plain decode;
+  # --num-speculative-tokens 3 hits ~220-239 tok/s on two R9700s (+49-75%).
+  # Needs Radiance 2.12.0.
+  [flint]="2|cmd|RAD_REPO=asf0/flint-1.1-IQ8R-DFlash2-rad MAXLEN=262144 /opt/localllm/serve-radiance.sh flint-1.1-iq8r-df2.rad --max-num-seqs 8 --kv-cache-dtype i8 --num-speculative-tokens 3"
   # Mistral 5 Nano (95B-A7B, NemoChonk-Nano-95B-A7B-Preview) in IQ8R-RTN trunk +
   # native OCP MXFP4 routed experts + coupled 2-bit MTP drafter + bf16 Pixtral
   # vision tower (55.16 GiB). The card's two-R9700 serve: expert_tiered with a
@@ -69,6 +69,17 @@ declare -A PRESET=(
   # RAM, native 528-byte FP8 sparse MQA KV at 512K context (trained to 1M), spanned prefills, and
   # coupled traversal-verified adaptive-depth MTP drafting. Needs Radiance 2.11.0.
   [mistral-5-nano]="2|cmd|MAXLEN=524288 /opt/localllm/serve-radiance.sh mistral-5-nano-iq8r-rtn.rad --tp-wire exact --placement expert_tiered --host-pool-mib 6144 --kv-cache-dtype fp8 --vision-tower-placement ram --embedding-placement ram --max-num-seqs 8 --max-num-batched-tokens 4096 --prefill-span 4 --prefill-span-min 0 --prefill-span-pass step --prefill-span-first on --prefill-tail-snapshot off --checkpoint-dtype bf16 --num-speculative-tokens 7 --draft-coupling on --draft-verify traversal --draft-window fixed --draft-depth adaptive --draft-depth-stop 0.90 --draft-depth-lag 1 --draft-depth-load on --draft-depth-load-from 4 --draft-hybrid on"
+  # MiniCPM5-15B-A2.5B (28 layers: dense L0 + 27 sigmoid-routed MoE layers,
+  # 160 experts top-16 + shared expert, gated Q attention) in IQ8R with its
+  # DSpark drafter merged in (14.98 GiB, Radiance PR #1424; needs Radiance
+  # 2.12.0). Fits one R9700 at 512K context (~14 KiB/tok at i8 KV) with
+  # --draft-window adaptive (~206 tok/s; switch to 2| for ~308 tok/s).
+  [minicpm5]="1|cmd|RAD_REPO=- MAXLEN=524288 /opt/localllm/serve-radiance.sh minicpm5-15b-a2.5b-iq8r-dspark.rad --max-num-seqs 8 --kv-cache-dtype i8 --draft-window adaptive"
+  # Meta Muse Glimmer 1.5 30B in IQ8R + DFlash2 assistant + bf16 ViT-G/14 vision
+  # tower (34.04 GiB). 52 layers (39 SWA-2048 + 13 global NoPE), 32Q/2KV gated
+  # attention, 262K context (trained to 1M) on two R9700s. Needs Radiance 2.12.0
+  # (PR #1565: RDNA4 chaining, Glimmer 1.5 video pooling and chat parsing).
+  [muse-glimmer-1.5]="2|cmd|RAD_REPO=Danielkgr/Muse-Glimmer-1.5-30B-IQ8R-Radiance MAXLEN=262144 /opt/localllm/serve-radiance.sh Muse-Glimmer-1.5-30B-IQ8R.rad --tp-wire exact --max-num-seqs 8 --max-num-batched-tokens 2048 --kv-cache-dtype i8 --num-speculative-tokens 15 --prefix-cache-mib 4096 --checkpoint-slots 32 --mm-max-patches 16384 --temp 1.0 --top-p 0.95 --top-k 64"
 )
 
 # Optional per-preset thinking/reasoning capabilities, published via /model/info:
@@ -79,7 +90,6 @@ declare -A PRESET=(
 # that read enable_thinking, and passes "none"/"minimal" through on ladder
 # templates (Inkling 2). A single non-off level (flint) means always-on reasoning.
 declare -A PRESET_THINKING=(
-  [thinkingcap]="off,low,medium,xhigh|xhigh"
   [qwen3.8-radiance]="off,low,medium,xhigh|xhigh"
   [qwen3.8-iq4r]="off,low,medium,xhigh|xhigh"
   [qwen3.8-flash-next]="off,low,medium,xhigh|xhigh"
@@ -88,10 +98,11 @@ declare -A PRESET_THINKING=(
   [nanbeige4.3]="off,high|high"
   [nanbeige4.3-int4]="off,high|high"
   [qwen4-35b]="off,low,high,xhigh|high"
-  [ornith-1.5]="off,high|high"
   [inkling-2-mini]="off,minimal,low,medium,high,xhigh|high"
   [flint]="high|high"
   [mistral-5-nano]="low,high,max|high"
+  [minicpm5]="off,high|high"
+  [muse-glimmer-1.5]="low,medium,high,xhigh|xhigh"
 )
 
 # preloaded by the pool at startup (space-separated preset names)

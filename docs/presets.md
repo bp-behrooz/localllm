@@ -46,21 +46,10 @@ RDNA4 kernels and speculative decoding:
   and its DFlash2 drafter and vision tower merged in. One card, up to 8
   sequences sharing the `i8` KV pool (~380K tokens on one 32 GB card). KL
   0.00297 and 98.07% top-1 against the bf16 model.
-- `ornith-1.5`: Ornith-1.5-35B-A3B w4a8 v2.0 (19.75 GiB, IQ8R non-expert
-  linears and 4-bit routed experts; KL 0.0122 vs 0.064 in v1.0), a 35B-A3B MoE
-  with vision, tools and thinking, one card, 262K context, up to 8 sequences.
-  About 229 tok/s on one R9700. **Note**: if upgrading from Radiance 1.17,
-  re-download `ornith-1.5-35b-a3b-w4a8.rad` (`./setup.sh remove ornith-1.5 &&
-  ./setup.sh download ornith-1.5`), as Radiance 2.0 refuses the v1.0 block-FP8
-  trunk.
 - `gemma4-heretic`: Gemma 4 31B heretic-ara (refusals removed) with a GPTQ
   int4 trunk, int8 activations and MTP, 256K context at 8 sequences
   (upstream's flags at the trained context: the card measures a 1M-token
   KV pool on 2 cards at 8 sequences, so ~4 full-length ones at once).
-- `thinkingcap`: ThinkingCap-Qwen3.8-27B (a Qwen3.8-27B finetune that
-  reasons in fewer tokens) as IQ8R with Qwen3.8's DFlash2 drafter, the
-  same form and speed as `qwen3.8-radiance`. Nobody publishes this `.rad`, so
-  it's [converted locally](#converting-thinkingcap).
 - `nanbeige4.3` and `nanbeige4.3-int4`: Nanbeige4.3-33B (a 52-layer
   Llama-shaped dense model with 56 query heads over 8 KV heads at `head_dim`
   128, GQA 7) with `ProCreations/Nanbeige4.3-33B-DFlash2` merged in, served
@@ -84,11 +73,15 @@ RDNA4 kernels and speculative decoding:
   `--max-ctx 200000` only sized the conversion's declare), so raising it later
   is just a preset edit. Served with `--draft-window adaptive --num-speculative-tokens 7`,
   as upstream recommends. Needs Radiance 2.3.0, which added the model.
-- `flint`: Recursive Flint (39.8B total / ~2.5B active: 2 dense layers + 47
-  sigmoid-routed MoE layers with 256 experts top-6, sink attention, 35 sliding
-  layers at window 513 and 14 full NoPE layers) in IQ8R (`flint-iq8r.rad`,
-  37.9 GiB, Hadamard-rotated int8 trunk and experts), 2 GPUs, 256K context
-  (~147 tok/s decode on two R9700s).
+- `flint`: Recursive Flint 1.1 (`RecursiveSI/flint-v1.1`, 39.8B total / ~2.5B
+  active: 2 dense layers + 47 sigmoid-routed MoE layers with 256 experts top-6,
+  sink attention, 35 sliding layers at window 513 and 14 full NoPE layers) in
+  IQ8R with `incoai/Flint-DFlash2` merged in (`asf0/flint-1.1-IQ8R-DFlash2-rad`,
+  `flint-1.1-iq8r-df2.rad`, 38.69 GiB, Radiance PR #1441), 2 GPUs, 256K context,
+  up to 8 sequences on `i8` KV. Served with `--num-speculative-tokens 3`
+  (~220–239 tok/s on two R9700s vs ~133 tok/s without DFlash2 and ~117–126 tok/s
+  at the drafter's default depth 7, where an 8-row verify fans out across all
+  256 experts). Always-on reasoning (`high`). Needs Radiance 2.12.0.
 - `mistral-5-nano`: Mistral 5 Nano (95B-A7B, `NemoChonk-Nano-95B-A7B-Preview`)
   in IQ8R-RTN (`mistral-5-nano-iq8r-rtn.rad`, 55.16 GiB: Hadamard-rotated int8
   trunk and MTP linears, unrotated int8 `lm_head`, native OCP MXFP4 routed
@@ -100,6 +93,27 @@ RDNA4 kernels and speculative decoding:
   coupled traversal-verified adaptive-depth MTP drafting (`--num-speculative-tokens
   7`, `--draft-hybrid on`). Reasoning effort is `low`, `high` (default), or `max`
   (no off level). Needs Radiance 2.11.0.
+- `minicpm5`: MiniCPM5-15B-A2.5B (`openbmb/MiniCPM5-15B-A2.5B`) with
+  `openbmb/MiniCPM5-15B-A2.5B-DSpark` merged in, served by `arch/minicpm5moe`
+  (28 layers: dense L0 + 27 sigmoid-routed 160-expert top-16 MoE layers +
+  ungated shared expert, 32Q/2KV gated attention without QK norm; Radiance PR
+  #1424, needs Radiance 2.12.0). [Converted locally](#converting-minicpm5) in
+  IQ8R + DSpark (`minicpm5-15b-a2.5b-iq8r-dspark.rad`, 14.98 GiB, ~206 tok/s on
+  1 R9700 or ~308 tok/s if changed to `2|`), 512K native context at `i8` KV
+  (~14 KiB/tok), up to 8 sequences, served with `--draft-window adaptive`.
+- `muse-glimmer-1.5`: Meta Muse Glimmer 1.5 30B
+  (`meta-models/Muse-Glimmer-1.5-30B` + `meta-models/Muse-Glimmer-1.5-30B-assistant`)
+  via `Danielkgr/Muse-Glimmer-1.5-30B-IQ8R-Radiance`
+  (`Muse-Glimmer-1.5-30B-IQ8R.rad`, 34.04 GiB: IQ8R trunk, unrotated int8
+  `lm_head`, IQ8R DFlash2 drafter with u2 head, bf16 ViT-G/14 vision tower; KL
+  0.01616, 97.67% top-1; can also be converted locally with Radiance 2.12.0's
+  `museglimmer-1.5-30b-iq8r.recipe`). 52 layers (39 SWA-2048 + 13 global NoPE),
+  32Q/2KV gated attention, 2 GPUs, 262K context (trained to 1M), up to 8
+  sequences, `--num-speculative-tokens 15`, `--mm-max-patches 16384`,
+  `temp=1.0`, `top-p=0.95`, `top-k=64`. Reasoning effort is `low`, `medium`,
+  `high`, or `xhigh` (default `xhigh`, no off level). Needs Radiance 2.12.0
+  (PR #1565: RDNA4 chaining, Glimmer 1.5 video spatial pooling, chat parsing,
+  and Jinja `sameas`).
 
 A preset whose `.rad` isn't in a `StillDeadcode/<name>` repo names its repo
 with `RAD_REPO=<owner/repo>` in the cmd, as `gemma4-heretic` does;
@@ -117,7 +131,7 @@ rootless podman needs:
 sudo pacman -S podman crun
 sudo ./setup.sh
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
-  podman pull docker.io/stilldeadcode/radiance@sha256:b56da29bb34220667a785a6f0c576ab4ba8d5a371dfea884c1f62b3f79502c51)
+  podman pull docker.io/stilldeadcode/radiance@sha256:492916619739d14bfa5fb972c5e6a87f0d8e0637e65044f7b3daf2873d4460e8)
 sudo ./setup.sh download qwen4-35b qwen3.8-flash-next qwen3.8-radiance gemma4-heretic   # 54 + 114 + 29 + 20 GiB
 sudo systemctl restart localllm
 ```
@@ -140,30 +154,6 @@ amdgpu driver of interface 3.64 or later (Linux 6.16+): on an older kernel it
 starts, but without GPU virtual memory, so Flash-Next's KV cache can't lend
 VRAM to the experts.
 
-### Converting thinkingcap
-
-Accept the gated repo's terms on Hugging Face with your token's account
-first. It needs ~85 GiB free while it runs, CPU only, and uses the round-to-nearest
-IQ8R + DFlash2 recipe (`q38-27b-iq8r-rtn.recipe`, no calibration Hessians needed)
-from the pinned image:
-
-```bash
-SRC=/opt/localllm/hf-src; sudo install -d -o localllm -g localllm $SRC
-for r in bottlecapai/ThinkingCap-Qwen3.8-27B z-lab/Qwen3.8-27B-DFlash2; do
-  sudo -u localllm bash -c 'source /opt/localllm/env && HF_TOKEN=$HF_TOKEN HF_XET_HIGH_PERFORMANCE=1 \
-    /opt/localllm/venv/bin/hf download "$1" --local-dir "$2"' _ "$r" "$SRC/$r"
-done
-(cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
-  podman run --rm --log-driver k8s-file \
-    -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
-    docker.io/stilldeadcode/radiance@sha256:b56da29bb34220667a785a6f0c576ab4ba8d5a371dfea884c1f62b3f79502c51 \
-    /src/bottlecapai/ThinkingCap-Qwen3.8-27B --draft-model /src/z-lab/Qwen3.8-27B-DFlash2 \
-    --recipe /opt/radiance/share/radiance/recipes/q38-27b-iq8r-rtn.recipe \
-    --set quantization_config.quant_method=w8a8 --set quantization_config.fmt=fwht128 \
-    -o /models/thinkingcap-qwen3.8-27b-iq8r-df2.rad)
-sudo rm -rf $SRC   # once the .rad serves well
-```
-
 ### Converting nanbeige4.3
 
 Both `nanbeige4.3` (`nanbeige4.3-33b-iq8r-df2.rad`, ~34 GiB) and `nanbeige4.3-int4`
@@ -182,7 +172,7 @@ done
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
   podman run --rm --log-driver k8s-file \
     -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
-    docker.io/stilldeadcode/radiance@sha256:b56da29bb34220667a785a6f0c576ab4ba8d5a371dfea884c1f62b3f79502c51 \
+    docker.io/stilldeadcode/radiance@sha256:492916619739d14bfa5fb972c5e6a87f0d8e0637e65044f7b3daf2873d4460e8 \
     /src/Nanbeige/Nanbeige4.3-33B \
     --draft-model /src/ProCreations/Nanbeige4.3-33B-DFlash2 \
     --recipe /opt/radiance/share/radiance/recipes/nanbeige4.3-33b-iq8r-df2.recipe \
@@ -192,10 +182,35 @@ done
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
   podman run --rm --log-driver k8s-file \
     -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
-    docker.io/stilldeadcode/radiance@sha256:b56da29bb34220667a785a6f0c576ab4ba8d5a371dfea884c1f62b3f79502c51 \
+    docker.io/stilldeadcode/radiance@sha256:492916619739d14bfa5fb972c5e6a87f0d8e0637e65044f7b3daf2873d4460e8 \
     /src/Nanbeige/Nanbeige4.3-33B \
     --draft-model /src/ProCreations/Nanbeige4.3-33B-DFlash2 \
     --recipe /opt/radiance/share/radiance/recipes/nanbeige4.3-33b-w4nl-df2.recipe \
     -o /models/nanbeige4.3-33b-w4nl-df2.rad)
 sudo rm -rf $SRC   # once the .rads serve well
+```
+
+### Converting minicpm5
+
+`minicpm5` (`minicpm5-15b-a2.5b-iq8r-dspark.rad`, 14.98 GiB) is converted from
+the official bf16 checkpoint (`openbmb/MiniCPM5-15B-A2.5B`) with
+`openbmb/MiniCPM5-15B-A2.5B-DSpark` merged in (needs Radiance 2.12.0):
+
+```bash
+SRC=/opt/localllm/hf-src; sudo install -d -o localllm -g localllm $SRC
+for r in openbmb/MiniCPM5-15B-A2.5B openbmb/MiniCPM5-15B-A2.5B-DSpark; do
+  sudo -u localllm bash -c 'source /opt/localllm/env && HF_TOKEN=$HF_TOKEN HF_XET_HIGH_PERFORMANCE=1 \
+    /opt/localllm/venv/bin/hf download "$1" --local-dir "$2"' _ "$r" "$SRC/$r"
+done
+
+# IQ8R + DSpark (14.98 GiB, 1 GPU at 512K / ~206 tok/s, or 2 GPUs / ~308 tok/s):
+(cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
+  podman run --rm --log-driver k8s-file \
+    -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
+    docker.io/stilldeadcode/radiance@sha256:492916619739d14bfa5fb972c5e6a87f0d8e0637e65044f7b3daf2873d4460e8 \
+    /src/openbmb/MiniCPM5-15B-A2.5B \
+    --draft-model /src/openbmb/MiniCPM5-15B-A2.5B-DSpark \
+    --recipe /opt/radiance/share/radiance/recipes/minicpm5-15b-a2.5b-iq8r.recipe \
+    -o /models/minicpm5-15b-a2.5b-iq8r-dspark.rad)
+sudo rm -rf $SRC   # once the .rad serves well
 ```

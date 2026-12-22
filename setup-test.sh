@@ -19,8 +19,6 @@ is_radiance qwen3.8-flash-next-uncensored || fail "flash-next-uncensored radianc
 [[ $RAD_REPO == StillDeadcode/qwen3.8-next-flash-uncensored-iqr-v4 ]] || fail "wrong flash-next-uncensored RAD_REPO: $RAD_REPO"
 is_radiance gemma4-heretic || fail "gemma4-heretic radiance preset not detected"
 [[ $RAD_REPO == keptn/gemma4-31b-heretic-ara-a4 ]] || fail "RAD_REPO not read from cmd: $RAD_REPO"
-is_radiance thinkingcap || fail "thinkingcap radiance preset not detected"
-[[ $RAD_REPO == - ]] || fail "local RAD_REPO=- not read: $RAD_REPO"
 is_radiance nanbeige4.3 || fail "nanbeige4.3 radiance preset not detected"
 [[ $RAD == nanbeige4.3-33b-iq8r-df2.rad && $RAD_REPO == - ]] || fail "wrong nanbeige4.3 RAD/RAD_REPO: $RAD / $RAD_REPO"
 is_radiance nanbeige4.3-int4 || fail "nanbeige4.3-int4 radiance preset not detected"
@@ -28,12 +26,16 @@ is_radiance nanbeige4.3-int4 || fail "nanbeige4.3-int4 radiance preset not detec
 is_radiance inkling-2-mini || fail "inkling-2-mini radiance preset not detected"
 [[ $RAD == inkling-2-mini-iq4r-v4.rad && $RAD_REPO == StillDeadcode/inkling-2-mini-iq4r-v4 ]] || fail "wrong inkling RAD/RAD_REPO: $RAD / $RAD_REPO"
 is_radiance flint || fail "flint radiance preset not detected"
-[[ $RAD == flint-iq8r.rad && $RAD_REPO == StillDeadcode/flint-iq8r ]] || fail "wrong flint RAD/RAD_REPO: $RAD / $RAD_REPO"
+[[ $RAD == flint-1.1-iq8r-df2.rad && $RAD_REPO == asf0/flint-1.1-IQ8R-DFlash2-rad ]] || fail "wrong flint RAD/RAD_REPO: $RAD / $RAD_REPO"
 is_radiance qwen4-35b || fail "qwen4-35b radiance preset not detected"
 [[ $RAD == qwen4-35b-a3b-iq8r-df2-1215.rad ]] || fail "wrong qwen4 RAD: $RAD"
 [[ $RAD_REPO == StillDeadcode/qwen4-35b-a3b-iq8r-rtn ]] || fail "wrong qwen4 RAD_REPO: $RAD_REPO"
 is_radiance mistral-5-nano || fail "mistral-5-nano radiance preset not detected"
 [[ $RAD == mistral-5-nano-iq8r-rtn.rad && $RAD_REPO == StillDeadcode/mistral-5-nano-iq8r-rtn ]] || fail "wrong mistral-5-nano RAD/RAD_REPO: $RAD / $RAD_REPO"
+is_radiance minicpm5 || fail "minicpm5 radiance preset not detected"
+[[ $RAD == minicpm5-15b-a2.5b-iq8r-dspark.rad && $RAD_REPO == - ]] || fail "wrong minicpm5 RAD/RAD_REPO: $RAD / $RAD_REPO"
+is_radiance muse-glimmer-1.5 || fail "muse-glimmer-1.5 radiance preset not detected"
+[[ $RAD == Muse-Glimmer-1.5-30B-IQ8R.rad && $RAD_REPO == Danielkgr/Muse-Glimmer-1.5-30B-IQ8R-Radiance ]] || fail "wrong muse-glimmer-1.5 RAD/RAD_REPO: $RAD / $RAD_REPO"
 
 PRESET+=(
   [g]="1|org/x-GGUF:Q4_K_M|-c 4096"
@@ -80,7 +82,7 @@ out=$(set -e; hf_fetch gemma4-heretic 2>&1) || fail "clash check failed a clean 
 [[ $out == *"hf download keptn/gemma4-31b-heretic-ara-a4 gemma4-31b-heretic-ara-a4.rad "* ]] \
   || fail "clean preset fetched the wrong repo/file: $out"
 # a locally converted .rad (RAD_REPO=-) has nothing to download
-out=$(set -e; hf_fetch thinkingcap 2>&1) || fail "local .rad failed download: $out"
+out=$(set -e; hf_fetch nanbeige4.3 2>&1) || fail "local .rad failed download: $out"
 [[ $out == *"converted locally"* && $out != *fetched* ]] || fail "local .rad not skipped: $out"
 
 # prune: deletes a .rad `download` recorded that no preset names, and never one
