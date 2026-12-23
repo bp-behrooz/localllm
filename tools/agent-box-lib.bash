@@ -512,6 +512,8 @@ _box_ca_ensure() {
 # The host hands the script over at launch rather than baking it in, to keep
 # the image small. It then stays around like it does for exit hooks, and stops
 # the engine after them.
+# update-ca-certificates output is captured and shown only on failure, to hide
+# benign OpenSSL rehash and macOS NFD filename warnings.
 box_dockerfile_base() {
   cat <<'EOF'
 # fully qualified: podman won't guess a registry for a short name
@@ -594,7 +596,8 @@ ENV PATH=/root/.local/share/mise/shims:$PATH
 RUN mkdir -p /etc/box-entry.d /etc/box-exit.d \
  && printf '%s\n' '#!/bin/sh' \
       'if [ -f /run/box-ca/box-proxy.crt ]; then' \
-      '  cp /run/box-ca/box-proxy.crt /usr/local/share/ca-certificates/box-proxy.crt && update-ca-certificates >/dev/null || {' \
+      '  ca_out=$(cp /run/box-ca/box-proxy.crt /usr/local/share/ca-certificates/box-proxy.crt 2>&1 && update-ca-certificates 2>&1) || {' \
+      '    [ -z "$ca_out" ] || printf "%s\n" "$ca_out" >&2' \
       '    echo "box-entry: could not install the proxy CA; TLS through the proxy would fail" >&2' \
       '    [ -z "$BOX_CA_REQUIRED" ] || exit 1' \
       '  }' \

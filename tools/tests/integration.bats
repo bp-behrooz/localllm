@@ -48,6 +48,7 @@ make_repo() {
   # rebuilt (its first base64 line is unique enough to stand for the whole).
   box 'grep -qF "$(sed -n 2p /usr/local/share/ca-certificates/box-proxy.crt)" /etc/ssl/certs/ca-certificates.crt'
   [[ $status -eq 0 ]]
+  [[ $output != *"rehash: warning:"* && $output != *"W: /usr/share/ca-certificates/"* ]]
   box 'test "$REQUESTS_CA_BUNDLE" = /etc/ssl/certs/ca-certificates.crt && test "$NODE_EXTRA_CA_CERTS" = /etc/ssl/certs/ca-certificates.crt'
   [[ $status -eq 0 ]]
   # And the image itself carries no CA: without the launch's mount there is

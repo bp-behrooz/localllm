@@ -430,7 +430,8 @@ c["custom_providers"]["localllm"]["api_key"]="legacy-local-key";json.dump(c,open
   run_box --build-only
   [[ $status -eq 0 ]]
   grep -qx 'LABEL agent-box.entry=10' "$FAKE_DIR/Dockerfile"
-  grep -q 'update-ca-certificates' "$FAKE_DIR/Dockerfile"
+  grep -q 'update-ca-certificates 2>&1' "$FAKE_DIR/Dockerfile"
+  grep -qF 'printf "%s\n" "$ca_out" >&2' "$FAKE_DIR/Dockerfile"
   [[ $(grep -c 'LABEL agent-box.ca' "$FAKE_DIR/Dockerfile") -eq 0 ]]
   # A proxied launch mounts it: a directory holding the certificate alone,
   # never the key. --no-proxy (run_box's default) gets none.
