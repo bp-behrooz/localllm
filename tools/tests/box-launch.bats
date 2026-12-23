@@ -207,3 +207,17 @@ EOF
   call_has "podman run"
 }
 
+@test "box: refuses non-absolute BOX_HOME and strips trailing slashes" {
+  export CL_BOX_RUNTIME=crun
+  CL_BOX_HOME='~/.claude-box-alt/' run_box --shell -c true
+  [[ $status -ne 0 && $output == *"CL_BOX_HOME '~/.claude-box-alt/' must be an absolute path"* && ! -e "$PWD/~" ]]
+  call_lacks "podman run"
+  CL_BOX_HOME="$HOME/.claude-box-alt/" run_box --shell -c true
+  [[ $status -eq 0 ]]
+  run_has --volume "$HOME/.claude-box-alt:/root"
+  CL_BOX_HOME="$HOME/.claude-box-alt/" run_box --clean
+  [[ $status -eq 0 ]]
+  CL_BOX_HOME="$HOME/" run_box --clean
+  [[ $status -ne 0 && $output == *"refusing to clean"* ]]
+}
+

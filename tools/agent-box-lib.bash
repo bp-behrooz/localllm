@@ -45,6 +45,14 @@
 # by its resolved path, so this is the real directory.
 BOX_LIB_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# BOX_HOME must be absolute: `env *_BOX_HOME=~/...` leaves a literal `~`,
+# which bash treats as a relative dir while Apple's `container` expands it.
+[[ -z ${BOX_HOME-} || $BOX_HOME == /* ]] || {
+  echo "error: ${BOX_ENV_PREFIX}_HOME '$BOX_HOME' must be an absolute path (use \$HOME/...)" >&2
+  exit 1
+}
+while [[ ${BOX_HOME-} == */ && $BOX_HOME != / ]]; do BOX_HOME="${BOX_HOME%/}"; done
+
 # The host runtime: Apple's `container` CLI on a Mac, rootless podman on Linux
 # (setup in tools/README.md).
 if [[ $(uname -s) == Linux ]]; then
