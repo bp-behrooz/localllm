@@ -131,7 +131,7 @@ rootless podman needs:
 sudo pacman -S podman crun
 sudo ./setup.sh
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
-  podman pull docker.io/stilldeadcode/radiance@sha256:492916619739d14bfa5fb972c5e6a87f0d8e0637e65044f7b3daf2873d4460e8)
+  podman pull docker.io/stilldeadcode/radiance@sha256:0e00ca2f8243da7e35f79df0eb0a57f76e0d1370034456f96bfada9d5ca0c328)
 sudo ./setup.sh download qwen4-35b qwen3.8-flash-next qwen3.8-radiance gemma4-heretic   # 54 + 114 + 29 + 20 GiB
 sudo systemctl restart localllm
 ```
@@ -172,7 +172,7 @@ done
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
   podman run --rm --log-driver k8s-file \
     -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
-    docker.io/stilldeadcode/radiance@sha256:492916619739d14bfa5fb972c5e6a87f0d8e0637e65044f7b3daf2873d4460e8 \
+    docker.io/stilldeadcode/radiance@sha256:0e00ca2f8243da7e35f79df0eb0a57f76e0d1370034456f96bfada9d5ca0c328 \
     /src/Nanbeige/Nanbeige4.3-33B \
     --draft-model /src/ProCreations/Nanbeige4.3-33B-DFlash2 \
     --recipe /opt/radiance/share/radiance/recipes/nanbeige4.3-33b-iq8r-df2.recipe \
@@ -182,7 +182,7 @@ done
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
   podman run --rm --log-driver k8s-file \
     -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
-    docker.io/stilldeadcode/radiance@sha256:492916619739d14bfa5fb972c5e6a87f0d8e0637e65044f7b3daf2873d4460e8 \
+    docker.io/stilldeadcode/radiance@sha256:0e00ca2f8243da7e35f79df0eb0a57f76e0d1370034456f96bfada9d5ca0c328 \
     /src/Nanbeige/Nanbeige4.3-33B \
     --draft-model /src/ProCreations/Nanbeige4.3-33B-DFlash2 \
     --recipe /opt/radiance/share/radiance/recipes/nanbeige4.3-33b-w4nl-df2.recipe \
@@ -207,7 +207,7 @@ done
 (cd /opt/localllm && sudo -u localllm env HOME=/opt/localllm XDG_RUNTIME_DIR=/run/user/$(id -u localllm) \
   podman run --rm --log-driver k8s-file \
     -v $SRC:/src:ro -v /opt/localllm/models:/models --entrypoint rad-convert \
-    docker.io/stilldeadcode/radiance@sha256:492916619739d14bfa5fb972c5e6a87f0d8e0637e65044f7b3daf2873d4460e8 \
+    docker.io/stilldeadcode/radiance@sha256:0e00ca2f8243da7e35f79df0eb0a57f76e0d1370034456f96bfada9d5ca0c328 \
     /src/openbmb/MiniCPM5-15B-A2.5B \
     --draft-model /src/openbmb/MiniCPM5-15B-A2.5B-DSpark \
     --recipe /opt/radiance/share/radiance/recipes/minicpm5-15b-a2.5b-iq8r.recipe \
