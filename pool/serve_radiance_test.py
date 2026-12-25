@@ -49,6 +49,7 @@ os.unlink(path)
             self.assertEqual(args[i + 2], "_")
             self.assertEqual(args[i + 3:i + 5], ["--served-model-name", "flint"])
             self.assertEqual(args[args.index("--tp") + 1], "2")
+            self.assertIn("--documents", args)
             self.assertEqual(args[-2:], ["--kv-cache-dtype", "i8"])
             result = subprocess.run(["sh", *args[i:]], env=env, capture_output=True,
                                     text=True, check=True)

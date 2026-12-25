@@ -39,4 +39,4 @@ exec podman run --replace --name "$NAME" \
   'umask 077 && cfg=$(mktemp -d /tmp/radiance.XXXXXX)/radiance.yaml && rad-yaml "$@" >"$cfg" && { echo "radiance config:"; cat "$cfg"; } >&2 && exec radiance --config "$cfg"' _ \
   --served-model-name "$preset" \
   --model "/models/$model" \
-  --host :: --port "$PORT" --tp "$tp" --max-model-len "$MAXLEN" "$@"
+  --host :: --port "$PORT" --tp "$tp" --max-model-len "$MAXLEN" --documents "$@"
