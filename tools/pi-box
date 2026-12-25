@@ -22,6 +22,7 @@
 #   pi-box --clean             drop the box's runtimes and caches, keep its config
 #   pi-box --clean-all         delete PI_BOX_HOME entirely (asks first)
 #   pi-box --clean-data        delete this profile and project's service data (asks first)
+#   pi-box --ro [args...]      mount $PWD read-only (same as PI_BOX_RO=1)
 #   pi-box --shell [args]      bash in the box instead of the agent, for debugging
 #
 # PI_BOX_HOME is the box's entire /root, so anything the agent installs into the
@@ -68,6 +69,7 @@
 #                       The docker CLI is always in the image; this is per launch.
 #   PI_BOX_DOCKER_SOCK  path to the Docker socket (auto-detected; colima first)
 #   PI_BOX_HOST_PORT    host port(s) the box may reach (same as --host-port)
+#   PI_BOX_RO           1: mount $PWD (and worktree .git dir) read-only (same as --ro)
 #   PI_ANTHROPIC_OAUTH_CLAUDE_CODE_VERSION  passed through for pi-anthropic-oauth
 set -euo pipefail
 

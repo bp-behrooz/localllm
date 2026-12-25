@@ -52,6 +52,45 @@ load helpers
   run_has --volume "$git_dir:$git_dir"
 }
 
+@test "box: --ro mounts \$PWD read-only (and :ro,z under SELinux)" {
+  export CL_BOX_RUNTIME=crun
+  run_box --ro --shell -c true
+  [[ $status -eq 0 ]]
+  run_has --volume "$PWD:$PWD:ro"
+  FAKE_SELINUX=true run_box --ro --shell -c true
+  [[ $status -eq 0 ]]
+  run_has --volume "$PWD:$PWD:ro,z"
+}
+
+@test "box: *_BOX_RO=1 mounts \$PWD read-only and rejects invalid values" {
+  export CL_BOX_RUNTIME=crun
+  CL_BOX_RO=1 run_box --shell -c true
+  [[ $status -eq 0 ]]
+  run_has --volume "$PWD:$PWD:ro"
+  rm -f "$FAKE_DIR/calls"
+  CL_BOX_RO=yes run_box --shell -c true
+  [[ $status -ne 0 && $output == *"CL_BOX_RO 'yes'"* ]]
+  [[ ! -e $FAKE_DIR/calls ]] || call_lacks "podman run"
+}
+
+@test "box: --ro mounts a worktree's external .git read-only and keeps \$PWD out of writable paths" {
+  export CL_BOX_RUNTIME=crun
+  make_repo main
+  git_q -C main worktree add -b foo ../agents/foo
+  cd agents/foo
+  run_box --ro --shell -c true
+  [[ $status -eq 0 ]]
+  local git_dir
+  git_dir="$(cd ../../main/.git && pwd -P)"
+  run_has --volume "$git_dir:$git_dir:ro"
+  load_lib
+  CL_BOX_RO=1
+  box_run_args
+  _box_writable_paths
+  [[ " ${BOX_WRITABLE[*]} " != *" $PWD "* ]]
+  [[ " ${BOX_WRITABLE[*]} " == *" $BOX_HOME "* ]]
+}
+
 @test "box: a profile's variables go in by name only" {
   as_mac
   printf 'export SECRET_TOKEN=s3cret\nFOO=bar\n' >"$HOME/.box.work.env"

@@ -368,6 +368,7 @@ does not (it writes to `/usr`).
 | `*_BOX_VERSION` | npm version of the agent (not agy-box; `--rebuild` updates it) |
 | `*_BOX_CPUS`, `*_BOX_MEMORY` | VM size (default 4 / 4G; krun wants `M` or `G`) |
 | `*_BOX_SSH`, `*_BOX_SEARCH`, `*_BOX_PROFILE` | same as the flags |
+| `*_BOX_RO` | `1` is `--ro`: mount `$PWD` (and any worktree `.git` dir) read-only |
 | `*_BOX_DOCKER` | `1` is `--docker`, `host` is `--docker=host` |
 | `*_BOX_HOST_PORT` | same as `--host-port` |
 | `*_BOX_PROXY` | same as `--proxy` (a config path, or `1` for `~/.box.<profile>.proxy.json`); `0` is `--no-proxy` |
@@ -464,7 +465,7 @@ from scratch; once pushed, CI publishes it and every machine pulls it (see
 Shared: `--rebuild`, `--build-only`, `--ssh`, `--gh[=host]`, `--docker[=host]`,
 `--host-port <port>`, `--proxy[=PATH]`, `--no-proxy`, `--fence`, `--no-fence`,
 `--gpu[=NODES]`,
-`--search`, `--profile NAME`, `--clean`,
+`--search`, `--profile NAME`, `--ro`, `--clean`,
 `--clean-all`, `--clean-data`, `--shell`. pi-box, opencode-box and ocr-box add `--sync` /
 `--sync-only` to refresh the model list from the server. Everything else goes
 to the agent.

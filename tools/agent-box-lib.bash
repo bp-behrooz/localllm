@@ -26,7 +26,7 @@
 #
 # BOX_ENV_PREFIX is how the shared knobs stay named after their own tool:
 # everything below reads ${BOX_ENV_PREFIX}_DOCKER, _DOCKER_SOCK, _HOST_PORT,
-# _HOST_GATEWAY, _SSH, _SEARCH, _CPUS, _MEMORY, _PROFILE and _RUNTIME, and names that same
+# _HOST_GATEWAY, _SSH, _SEARCH, _CPUS, _MEMORY, _PROFILE, _RO and _RUNTIME, and names that same
 # variable when it has to complain about it.
 #
 # ...and defines one function:
@@ -113,7 +113,7 @@ _box_ports() {
 # Parses common flags shared by all boxes:
 #   --rebuild, --build-only, --clean, --clean-all, --clean-data, --ssh, --gh[=host], --docker[=host], --search,
 #   --host-port <port>, --proxy[=PATH], --no-proxy, --fence, --no-fence,
-#   --gpu[=NODES], --profile[=NAME], --shell
+#   --gpu[=NODES], --profile[=NAME], --ro, --shell
 # plus (--sync, --sync-only) when BOX_CAN_SYNC=1. A --clean flag on its own is
 # the whole command; with --rebuild or --build-only it runs first and the build
 # follows (see box_clean_or_exit). --host-port takes a port or a comma-separated
@@ -230,6 +230,10 @@ box_parse_args() {
       printf -v "${BOX_ENV_PREFIX}_PROFILE" '%s' "$2"
       shift 2
       ;;
+    --ro)
+      printf -v "${BOX_ENV_PREFIX}_RO" '%s' 1
+      shift
+      ;;
     --shell)
       BOX_SHELL=1
       shift
@@ -275,6 +279,12 @@ box_parse_args() {
   val="$(box_knob DOCKER 0)"
   [[ $val == [01] || $val == host ]] || {
     echo "error: ${BOX_ENV_PREFIX}_DOCKER '$val': use 1 (the box's own engine) or host" >&2
+    exit 1
+  }
+
+  val="$(box_knob RO 0)"
+  [[ $val == [01] ]] || {
+    echo "error: ${BOX_ENV_PREFIX}_RO '$val': use 1 for --ro or 0" >&2
     exit 1
   }
 
@@ -2599,7 +2609,8 @@ _box_runtime_args() {
 # $PWD may also be a multi-repo workspace (each direct subdir a worktree), e.g.
 # wt adds with -g; then every repo's .git is mounted, not just one.
 _box_git_dir_volume() {
-  local here d common c dirs=() commons=()
+  local here d common c mode= dirs=() commons=()
+  [[ $(box_knob RO 0) == 1 ]] && mode=ro
   here="$(pwd -P)"
   if git rev-parse --git-dir >/dev/null 2>&1; then
     dirs=("$here")
@@ -2616,7 +2627,7 @@ _box_git_dir_volume() {
       [[ $c == "$common" ]] && continue 2
     done
     commons+=("$common")
-    BOX_RUN_ARGS+=(--volume "$(_box_vol "$common" "$common")")
+    BOX_RUN_ARGS+=(--volume "$(_box_vol "$common" "$common" "$mode")")
     echo "==> git: $common (outside \$PWD)" >&2
   done
 }
@@ -2637,12 +2648,14 @@ box_run_args() {
 
   _box_home_check
   mkdir -p "$BOX_HOME"
+  local pwd_mode=
+  [[ $(box_knob RO 0) == 1 ]] && pwd_mode=ro
   # trailing '-' so GNU tr doesn't read "_.-\n" as a (reversed) range
   BOX_RUN_NAME="$BOX_NAME_PREFIX-$(basename "$PWD" | tr -c 'a-zA-Z0-9_.\n-' '-')-$$"
   BOX_RUN_ARGS=(
     -i --rm
     --name "$BOX_RUN_NAME"
-    --volume "$(_box_vol "$PWD" "$PWD")"
+    --volume "$(_box_vol "$PWD" "$PWD" "$pwd_mode")"
     --workdir "$PWD"
     --volume "$(_box_vol "$BOX_HOME" /root)"
     --tmpfs /tmp
