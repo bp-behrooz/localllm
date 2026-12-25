@@ -404,6 +404,8 @@ async def model_info():
         ctx = re.search(r"(?:-c |MAXLEN=)(\d+)", p.get("args") or p.get("cmd", ""))
         info = {"max_input_tokens": int(ctx.group(1))} if ctx else {}
         info.update(_thinking_meta(p))
+        if p.get("vision") is True:
+            info["supports_vision"] = True
         data.append({"model_name": name, "model_info": info})
     return {"data": data}
 
@@ -427,6 +429,8 @@ async def model_group_info():
             "output_cost_per_token": 0,
         }
         entry.update(_thinking_meta(p))
+        if p.get("vision") is True:
+            entry["supports_vision"] = True
         data.append(entry)
     return {"data": data}
 
@@ -524,6 +528,7 @@ def selftest():
                "b": {"hf": "org/b-GGUF:Q4", "gpus": 1, "args": ""},
                "big": {"hf": "org/big-GGUF", "gpus": 2, "args": ""},
                "rad": {"cmd": "MAXLEN=1234 ./fake-serve.sh", "gpus": 2,
+                       "vision": True,
                        "thinking": {"levels": ["off", "low", "high", "xhigh"],
                                     "default": "high"}}}
     for p in PRESETS.values():
@@ -684,13 +689,16 @@ def selftest():
         assert info["rad"] == {"max_input_tokens": 1234,
                                "supports_reasoning": True,
                                "thinking_levels": ["off", "low", "high", "xhigh"],
-                               "default_thinking_level": "high"}, info["rad"]
+                               "default_thinking_level": "high",
+                               "supports_vision": True}, info["rad"]
         r = await api.get("/model_group/info")
         groups = {m["model_group"]: m for m in r.json()["data"]}
         assert "supports_reasoning" not in groups["a"] and "supports_reasoning" not in groups["b"]
+        assert "supports_vision" not in groups["a"] and "supports_vision" not in groups["b"]
         assert groups["rad"]["supports_reasoning"] is True
         assert groups["rad"]["thinking_levels"] == ["off", "low", "high", "xhigh"]
         assert groups["rad"]["default_thinking_level"] == "high"
+        assert groups["rad"]["supports_vision"] is True
         r = await api.post("/v1/chat/completions", json={"model": "nope"})
         assert r.status_code == 404, r.status_code
         a = await acquire("a")

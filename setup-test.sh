@@ -145,4 +145,18 @@ done
 out=$(PRESET_THINKING=([ghost]="off,high|high") validate_preset_thinking 2>&1)
 [[ $? -ne 0 && $out == *"unknown preset"* ]] || fail "unknown preset in PRESET_THINKING was accepted: $out"
 
+# PRESET_VISION: shipped entries match PRESET, emit valid JSON, and reject unknown presets
+eval "$(sed -n '/^declare -A PRESET_VISION=(/,/^)/p' setup.sh)"
+for fn in preset_vision_json validate_preset_vision; do
+  eval "$(sed -n "/^$fn()/,/^}/p" setup.sh)"
+  declare -F "$fn" >/dev/null || fail "$fn() not found in setup.sh"
+done
+validate_preset_vision || fail "shipped PRESET_VISION failed validation"
+frag=$(preset_vision_json qwen4-35b)
+python3 -c 'import json,sys; d=json.loads("{"+sys.argv[1].lstrip(", ")+"}"); assert d == {"vision": True}' "$frag" \
+  || fail "invalid vision JSON for qwen4-35b: $frag"
+[[ -z $(preset_vision_json flint) ]] || fail "expected empty vision JSON for flint"
+out=$(PRESET_VISION=([ghost]=1) validate_preset_vision 2>&1)
+[[ $? -ne 0 && $out == *"unknown preset"* ]] || fail "unknown preset in PRESET_VISION was accepted: $out"
+
 echo "setup-test ok"

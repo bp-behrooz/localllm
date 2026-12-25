@@ -173,6 +173,8 @@ for m in data:
         default_lvl = mi.get("default_thinking_level")
         if default_lvl in levels:
             default_thinking[f"local/{m['model_name']}"] = (default_lvl, levels)
+    if mi.get("supports_vision"):
+        entry["input"] = ["text", "image"]
     models.append(entry)
 if not models:
     sys.exit("error: the server reported no models")

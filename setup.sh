@@ -105,6 +105,19 @@ declare -A PRESET_THINKING=(
   [muse-glimmer-1.5]="low,medium,high,xhigh|xhigh"
 )
 
+# Presets with a vision tower, published as supports_vision via /model/info.
+declare -A PRESET_VISION=(
+  [qwen3.8-radiance]=1
+  [qwen3.8-iq4r]=1
+  [qwen3.8-flash-next]=1
+  [qwen3.8-flash-next-uncensored]=1
+  [gemma4-heretic]=1
+  [qwen4-35b]=1
+  [inkling-2-mini]=1
+  [mistral-5-nano]=1
+  [muse-glimmer-1.5]=1
+)
+
 # preloaded by the pool at startup (space-separated preset names)
 PRELOAD="qwen4-35b"
 
@@ -326,6 +339,20 @@ validate_preset_thinking() {
   done
 }
 
+preset_vision_json() { # <preset>: prints ', "vision": true' or empty
+  [[ -n ${PRESET_VISION[$1]:-} ]] && printf ', "vision": true' || true
+}
+
+validate_preset_vision() {
+  local name
+  for name in "${!PRESET_VISION[@]}"; do
+    [[ -n ${PRESET[$name]:-} ]] || {
+      echo "PRESET_VISION names unknown preset '$name'" >&2
+      exit 1
+    }
+  done
+}
+
 case "${1:-apply}" in
 key)
   id localllm &>/dev/null || { echo "run $0 first: no localllm user yet"; exit 1; }
@@ -449,6 +476,7 @@ chmod 600 /opt/localllm/env
 
 # ---------- pool config: every preset, placed on demand ----------
 validate_preset_thinking
+validate_preset_vision
 {
   echo '{'
   echo "  \"llama_bin\": \"${LLAMA_BIN}\","
@@ -461,11 +489,12 @@ validate_preset_thinking
     IFS='|' read -r ngpus model args <<<"${PRESET[$name]}"
     [[ "$ngpus" =~ ^[12]$ ]] || { echo "preset $name: bad gpu count '$ngpus'"; exit 1; }
     thinking_json=$(preset_thinking_json "$name")
+    vision_json=$(preset_vision_json "$name")
     if [[ "$model" == cmd ]]; then
-      printf '%s    "%s": {"cmd": "%s", "gpus": %d%s}' "$sep" "$name" "$args" "$ngpus" "$thinking_json"
+      printf '%s    "%s": {"cmd": "%s", "gpus": %d%s%s}' "$sep" "$name" "$args" "$ngpus" "$thinking_json" "$vision_json"
     else
-      printf '%s    "%s": {"hf": "%s", "gpus": %d, "args": "%s"%s}' \
-        "$sep" "$name" "$model" "$ngpus" "$args" "$thinking_json"
+      printf '%s    "%s": {"hf": "%s", "gpus": %d, "args": "%s"%s%s}' \
+        "$sep" "$name" "$model" "$ngpus" "$args" "$thinking_json" "$vision_json"
     fi
     sep=$',\n'
   done

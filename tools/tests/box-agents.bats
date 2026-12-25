@@ -55,7 +55,7 @@ json.dump(s, open(p, "w"))'
   mkdir -p "$BATS_TEST_TMPDIR/llm/model"
   cat >"$BATS_TEST_TMPDIR/llm/model/info" <<'JSON'
 {"data":[
-  {"model_name":"qwen4","model_info":{"max_input_tokens":262144,"supports_reasoning":true,"thinking_levels":["off","low","high","xhigh"],"default_thinking_level":"high"}},
+  {"model_name":"qwen4","model_info":{"max_input_tokens":262144,"supports_reasoning":true,"thinking_levels":["off","low","high","xhigh"],"default_thinking_level":"high","supports_vision":true}},
   {"model_name":"flint","model_info":{"max_input_tokens":262144,"supports_reasoning":true,"thinking_levels":["high"],"default_thinking_level":"high"}},
   {"model_name":"plain","model_info":{"max_input_tokens":32768}}
 ]}
@@ -78,6 +78,8 @@ assert models["flint"]["thinkingLevelMap"] == {
     "high": "high", "xhigh": None, "max": None,
 }
 assert "reasoning" not in models["plain"] and "thinkingLevelMap" not in models["plain"]
+assert models["qwen4"]["input"] == ["text", "image"]
+assert "input" not in models["flint"] and "input" not in models["plain"]
 
 settings = json.load(open(sys.argv[2]))
 assert settings["modelThinkingLevels"] == {"local/qwen4": "high", "local/flint": "high"}
