@@ -9,7 +9,7 @@ All presets run on the
 [radiance](https://codeberg.org/StillDeadcode/radiance) engine, C++/HIP with
 RDNA4 kernels and speculative decoding:
 
-- `qwen4-35b` (preloaded): Qwen4-35B-A3B in IQ8R-RTN (data-free RTN int8 with
+- `qwen4-35b`: Qwen4-35B-A3B in IQ8R-RTN (data-free RTN int8 with
   scale search, Hadamard-rotated; 54.19 GiB incl. the bf16 vision tower and the
   19.07 GiB PLE n-gram table) with incoai's DFlash2 block-diffusion drafter
   merged into the one container (`qwen4-35b-a3b-iq8r-df2-1215.rad`). The same
@@ -82,7 +82,7 @@ RDNA4 kernels and speculative decoding:
   (~220–239 tok/s on two R9700s vs ~133 tok/s without DFlash2 and ~117–126 tok/s
   at the drafter's default depth 7, where an 8-row verify fans out across all
   256 experts). Always-on reasoning (`high`). Needs Radiance 2.12.0.
-- `mistral-5-nano`: Mistral 5 Nano (95B-A7B, `NemoChonk-Nano-95B-A7B-Preview`)
+- `mistral-5-nano` (preloaded): Mistral 5 Nano (95B-A7B, `NemoChonk-Nano-95B-A7B-Preview`)
   in IQ8R-RTN (`mistral-5-nano-iq8r-rtn.rad`, 55.16 GiB: Hadamard-rotated int8
   trunk and MTP linears, unrotated int8 `lm_head`, native OCP MXFP4 routed
   experts, coupled 2-bit MTP draft head, bf16 Pixtral vision tower). Two cards

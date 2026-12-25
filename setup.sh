@@ -119,7 +119,7 @@ declare -A PRESET_VISION=(
 )
 
 # preloaded by the pool at startup (space-separated preset names)
-PRELOAD="qwen4-35b"
+PRELOAD="mistral-5-nano"
 
 usage() {
   echo "usage: $0                     apply config (all presets served on demand)"
